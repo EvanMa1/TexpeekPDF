@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="texpeek"><defs><linearGradient id="lb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3f7bf0"/><stop offset="1" stop-color="#1e47ad"/></linearGradient></defs><g transform="translate(0 0) scale(1)">
+<rect width="64" height="64" rx="15" fill="url(#lb)"/>
+<path d="M18 11h20l10 10v29a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V15a4 4 0 0 1 4-4z" fill="#fff"/>
+<path d="M38 11v7a3 3 0 0 0 3 3h7z" fill="#b9caf3"/>
+<rect x="20" y="25" width="15" height="3" rx="1.5" fill="#c3ccdc"/>
+<rect x="18" y="32" width="26" height="8" rx="2" fill="#ffe27a"/><rect x="21" y="34.500" width="20" height="3" rx="1.500" fill="#2459c9"/>
+<rect x="20" y="44" width="22" height="3" rx="1.5" fill="#c3ccdc"/>
+</g></svg>

@@ -1,0 +1,32 @@
+% Bookmarks at known places, for the tests of the outline sidebar.
+% Rebuild: pdflatex outline.tex (twice).
+\documentclass{article}
+\usepackage[a5paper,margin=2cm]{geometry}
+\usepackage{pdflscape}
+\usepackage{hyperref}
+\usepackage{bookmark}
+\newcommand{\filler}{These words only fill the page, so that the headings
+  land where the tests expect them. }
+\newcommand{\para}{\filler\filler\filler\filler\filler\filler\par}
+\begin{document}
+\section{First section}
+\para\para
+\subsection{A subsection}
+\para
+\subsubsection{Deeper}
+\para
+\newpage
+\section{Second section}
+\para
+\newpage
+\vspace*{8cm}
+\section{Low on the page}
+\para
+\begin{landscape}
+\section{Turned page}
+\para
+\end{landscape}
+\section{\texorpdfstring{In Chinese}{中文标题}}
+\para
+\bookmark[uri={https://example.com/},level=1]{A web page}
+\end{document}

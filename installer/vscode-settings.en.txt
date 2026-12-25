@@ -1,0 +1,35 @@
+﻿Settings for VS Code
+
+With these, LaTeX Workshop shows PDFs in texpeek, and you can jump between
+the source and the PDF in both directions. The path is already filled in.
+
+1. Install the extension LaTeX Workshop in VS Code.
+2. Press Ctrl+Shift+P, choose "Preferences: Open User Settings (JSON)", and
+   put the lines between the two rules inside the { } of that file, with a
+   comma between them and the settings that are there already.
+   If the file has settings of the same names, for SumatraPDF or an older
+   texpeek for example, delete those first: the lower one of two counts.
+
+----------------------------------------------------------------------
+"latex-workshop.view.pdf.viewer": "external",
+"latex-workshop.view.pdf.external.viewer.command": "@@EXE@@",
+"latex-workshop.view.pdf.external.viewer.args": ["%PDF%"],
+"latex-workshop.view.pdf.external.synctex.command": "@@EXE@@",
+"latex-workshop.view.pdf.external.synctex.args": [
+  "--forward-search", "%TEX%", "%LINE%", "%PDF%"
+]
+----------------------------------------------------------------------
+
+Then, in a .tex file:
+
+  Ctrl+Alt+V   opens the PDF in texpeek
+  Ctrl+Alt+J   shows the line of the cursor in the PDF
+  Double click on the PDF in texpeek: back to the source
+
+After a build, the PDF stays where you are reading it. If it jumps, look in the
+settings of VS Code for the line with synctex.afterBuild and delete it: with it,
+LaTeX Workshop has the PDF go to the line of the cursor after each build, as if
+you had pressed Ctrl+Alt+J.
+
+If you uninstall texpeek, take these settings out of VS Code again: it would
+go on looking for texpeek.

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.isl text eol=crlf
+*.iss text eol=crlf
+installer/*.txt text eol=crlf
+*.pdf binary
+*.gz binary

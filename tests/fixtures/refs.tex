@@ -1,0 +1,222 @@
+% References to everything a paper has, for the tests of the previews of
+% links: what each shows, and scrolling in the one of a long table.
+% Rebuild: pdflatex refs.tex (three times).
+\documentclass{article}
+\usepackage[a4paper,margin=3cm]{geometry}
+\usepackage{amsmath,amsthm,booktabs,longtable,tikz}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+\newtheorem{theorem}{Theorem}
+\newcommand{\filler}{The quick brown fox jumps over the lazy dog while the
+  previewer redraws the page. }
+\newcommand{\para}{\filler\filler\filler\par}
+\newcommand{\bars}[1]{\begin{tikzpicture}[scale=#1]
+  \draw[->] (0,0) -- (6.4,0) node[below left] {time};
+  \draw[->] (0,0) -- (0,3.4) node[below left] {size};
+  \foreach \h [count=\i] in {1.2,2.6,0.8,3.1,1.9}
+    \fill[blue!50] (\i-0.4,0) rectangle (\i+0.4,\h);
+\end{tikzpicture}}
+\begin{document}
+
+\section{References}\label{sec:refs}
+Rest the pointer on a number to see what it is the number of.
+
+\begin{itemize}
+\item Equations: a short one \eqref{eq:short}, a high one \eqref{eq:high}, one
+  of three rows \eqref{eq:row}, one over several lines \eqref{eq:lines}, and
+  one with a case for each sign \eqref{eq:cases}.
+\item Figures: a small one, Figure~\ref{fig:small}, one as large as the page,
+  Figure~\ref{fig:large}, and two side by side, Figure~\ref{fig:left} and
+  Figure~\ref{fig:right}.
+\item Tables: one with its caption above, Table~\ref{tab:above}, one with its
+  caption below, Table~\ref{tab:below}, and one as long as the page,
+  Table~\ref{tab:long}.
+\item In two columns: \eqref{eq:column}, Figure~\ref{fig:column},
+  Figure~\ref{fig:both} and Table~\ref{tab:column}.
+\item The rest: Theorem~\ref{thm:one}, Section~\ref{sec:end}, the books
+  \cite{knuth} and \cite{long}, and a note.\footnote{The note is at the foot
+  of the page, and it is long enough to go on in a second line, so that the
+  preview has to show both of them.}
+\end{itemize}
+\para
+
+\section{Equations}
+\para
+\begin{equation}\label{eq:short}
+  a^2 + b^2 = c^2
+\end{equation}
+\para
+\begin{equation}\label{eq:high}
+  \frac{\partial u}{\partial t} = \int_0^{\infty} \frac{\sin x}{x}\,dx
+  + \sum_{k=1}^{n} \frac{1}{k^2}
+\end{equation}
+\para
+\begin{align}
+  x &= 1 + 2 + 3 \\
+  y &= \frac{x}{2} + \sqrt{\frac{a}{b}} \label{eq:row} \\
+  z &= x + y
+\end{align}
+\para
+\begin{multline}\label{eq:lines}
+  a + b + c + d + e + f + g + h + i + j + k + l + m + n + o \\
+  + p + q + r + s + t + u + v + w + x + y + z \\
+  + A + B + C + D + E + F + G = 0
+\end{multline}
+\para
+\begin{equation}\label{eq:cases}
+  f(x) = \begin{cases} 1 & x > 0 \\ 0 & x = 0 \\ -1 & x < 0 \end{cases}
+\end{equation}
+\para
+
+\newpage
+\section{Figures and tables}
+\para
+\begin{figure}[h!]
+  \centering\bars{0.8}
+  \caption{A small figure, with a caption that is longer than a line, so that
+    it goes on below the picture in a second one.}\label{fig:small}
+\end{figure}
+\para
+\begin{table}[h!]
+  \centering
+  \caption{A table below its caption.}\label{tab:above}
+  \begin{tabular}{lrrr}
+    \toprule
+    Method & First & Second & Third \\
+    \midrule
+    Before & 71.2 & 65.0 & 80.1 \\
+    After & 74.9 & 69.3 & 83.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+\para
+\begin{table}[h!]
+  \centering
+  \begin{tabular}{|l|c|c|}
+    \hline
+    Name & Size & Time \\ \hline
+    small & 10 & 1.2 \\ \hline
+    large & 1000 & 95.7 \\ \hline
+  \end{tabular}
+  \caption{A table above its caption.}\label{tab:below}
+\end{table}
+\para
+\begin{figure}[h!]
+  \begin{minipage}{0.48\textwidth}
+    \centering\bars{0.6}
+    \caption{The one on the left.}\label{fig:left}
+  \end{minipage}\hfill
+  \begin{minipage}{0.48\textwidth}
+    \centering\bars{0.6}
+    \caption{The one on the right.}\label{fig:right}
+  \end{minipage}
+\end{figure}
+\para
+
+\begin{figure}[p]
+  \centering
+  \begin{tikzpicture}
+    \draw[step=1cm,gray!50] (0,0) grid (14,20);
+    \draw[very thick,blue] (0,0) -- (3,9) -- (6,4) -- (10,17) -- (14,20);
+    \draw[very thick] (0,0) rectangle (14,20);
+  \end{tikzpicture}
+  \caption{A figure as large as the page.}\label{fig:large}
+\end{figure}
+
+\begin{longtable}{lrr}
+  \caption{A table as long as the page.}\label{tab:long} \\
+  \toprule
+  Row & Seven times & Square \\
+  \midrule
+row 1 & 7 & 1 \\
+row 2 & 14 & 4 \\
+row 3 & 21 & 9 \\
+row 4 & 28 & 16 \\
+row 5 & 35 & 25 \\
+row 6 & 42 & 36 \\
+row 7 & 49 & 49 \\
+row 8 & 56 & 64 \\
+row 9 & 63 & 81 \\
+row 10 & 70 & 100 \\
+row 11 & 77 & 121 \\
+row 12 & 84 & 144 \\
+row 13 & 91 & 169 \\
+row 14 & 98 & 196 \\
+row 15 & 105 & 225 \\
+row 16 & 112 & 256 \\
+row 17 & 119 & 289 \\
+row 18 & 126 & 324 \\
+row 19 & 133 & 361 \\
+row 20 & 140 & 400 \\
+row 21 & 147 & 441 \\
+row 22 & 154 & 484 \\
+row 23 & 161 & 529 \\
+row 24 & 168 & 576 \\
+row 25 & 175 & 625 \\
+row 26 & 182 & 676 \\
+row 27 & 189 & 729 \\
+row 28 & 196 & 784 \\
+row 29 & 203 & 841 \\
+row 30 & 210 & 900 \\
+row 31 & 217 & 961 \\
+row 32 & 224 & 1024 \\
+row 33 & 231 & 1089 \\
+row 34 & 238 & 1156 \\
+row 35 & 245 & 1225 \\
+row 36 & 252 & 1296 \\
+row 37 & 259 & 1369 \\
+row 38 & 266 & 1444 \\
+row 39 & 273 & 1521 \\
+row 40 & 280 & 1600 \\
+row 41 & 287 & 1681 \\
+row 42 & 294 & 1764 \\
+row 43 & 301 & 1849 \\
+row 44 & 308 & 1936 \\
+  \bottomrule
+\end{longtable}
+
+\twocolumn
+\section{Two columns}
+\begin{figure*}[t]
+  \centering\bars{0.9}
+  \caption{A figure over both columns.}\label{fig:both}
+\end{figure*}
+\para
+\begin{theorem}\label{thm:one}
+  There is a theorem in this column. \filler
+\end{theorem}
+\para
+\begin{equation}\label{eq:column}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+\end{equation}
+\para
+\begin{figure}[h!]
+  \centering\bars{0.7}
+  \caption{A figure in a column.}\label{fig:column}
+\end{figure}
+\para
+\begin{table}[h!]
+  \centering
+  \caption{A table in a column.}\label{tab:column}
+  \begin{tabular}{lr}
+    \toprule
+    Word & Count \\
+    \midrule
+    fox & 17 \\
+    dog & 23 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+\para\para
+
+\section{The end}\label{sec:end}
+\para
+
+\begin{thebibliography}{9}
+\bibitem{knuth} Donald E. Knuth. \emph{The \TeX book}. Addison-Wesley, 1984.
+\bibitem{lamport} Leslie Lamport. \emph{\LaTeX: A Document Preparation
+  System}. Addison-Wesley, second edition, 1994.
+\bibitem{long} The authors of a work with a title that goes on for longer than
+  it should, as many of them do. In \emph{Proceedings of a Conference with a
+  Long Name}, pages 100--120, 2020.
+\end{thebibliography}
+\end{document}

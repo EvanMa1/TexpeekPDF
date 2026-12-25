@@ -1,0 +1,10 @@
+# Link the C runtime statically on Windows, so texpeek.exe runs on a machine
+# without the Visual C++ Redistributable.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# MuPDF's Visual Studio projects, which mupdf-sys builds with MSBuild, compile
+# with /MD. cl.exe appends _CL_ to every command line, so this switches them to
+# /MT to match the static runtime above. Other compilers ignore it.
+_CL_ = "/MT"

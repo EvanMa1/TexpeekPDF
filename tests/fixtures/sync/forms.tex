@@ -1,0 +1,25 @@
+% Form XObject references (f records) first and last in vertical lists, which
+% the SyncTeX parser used to free twice. Rebuild with:
+%   pdflatex -synctex=1 -interaction=nonstopmode forms.tex
+\documentclass{article}
+\begin{document}
+\setbox0=\hbox{Form content here}%
+\pdfxform0 \edef\f{\the\pdflastxform}
+\pdfrefxform\f
+
+Some text.
+
+\vbox{\pdfrefxform\f\par Text after}
+
+\vbox{Text before\par\pdfrefxform\f}
+
+\vbox{\pdfrefxform\f}
+
+\vbox{\pdfrefxform\f\pdfrefxform\f\par two refs first}
+
+\hbox{\pdfrefxform\f}\hbox{x\pdfrefxform\f}
+
+\setbox2=\vbox{\pdfrefxform\f}\box2
+\setbox2=\vbox{\vbox{\pdfrefxform\f}}\box2
+Last text.
+\end{document}

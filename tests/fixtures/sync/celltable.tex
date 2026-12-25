@@ -1,0 +1,132 @@
+% Rows of a long portrait table, every third with a cell turned a quarter
+% turn: SyncTeX records a turned cell before its turn, where the rows
+% after it are shown, and the end of the row before a page break reads
+% the first row of the next page.
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{longtable}
+\usepackage{graphicx}
+\begin{document}
+\begin{longtable}{lll}
+row 1 a & row 1 b & row 1 c \\
+row 2 a & row 2 b & row 2 c \\
+row 3 a & \rotatebox{-90}{\begin{tabular}{l}rot 3 x\\rot 3 y\\rot 3 z\\rot 3 u\\rot 3 v\end{tabular}} & row 3 c \\
+row 4 a & row 4 b & row 4 c \\
+row 5 a & row 5 b & row 5 c \\
+row 6 a & \rotatebox{-90}{\begin{tabular}{l}rot 6 x\\rot 6 y\\rot 6 z\\rot 6 u\\rot 6 v\end{tabular}} & row 6 c \\
+row 7 a & row 7 b & row 7 c \\
+row 8 a & row 8 b & row 8 c \\
+row 9 a & \rotatebox{-90}{\begin{tabular}{l}rot 9 x\\rot 9 y\\rot 9 z\\rot 9 u\\rot 9 v\end{tabular}} & row 9 c \\
+row 10 a & row 10 b & row 10 c \\
+row 11 a & row 11 b & row 11 c \\
+row 12 a & \rotatebox{-90}{\begin{tabular}{l}rot 12 x\\rot 12 y\\rot 12 z\\rot 12 u\\rot 12 v\end{tabular}} & row 12 c \\
+row 13 a & row 13 b & row 13 c \\
+row 14 a & row 14 b & row 14 c \\
+row 15 a & \rotatebox{-90}{\begin{tabular}{l}rot 15 x\\rot 15 y\\rot 15 z\\rot 15 u\\rot 15 v\end{tabular}} & row 15 c \\
+row 16 a & row 16 b & row 16 c \\
+row 17 a & row 17 b & row 17 c \\
+row 18 a & \rotatebox{-90}{\begin{tabular}{l}rot 18 x\\rot 18 y\\rot 18 z\\rot 18 u\\rot 18 v\end{tabular}} & row 18 c \\
+row 19 a & row 19 b & row 19 c \\
+row 20 a & row 20 b & row 20 c \\
+row 21 a & \rotatebox{-90}{\begin{tabular}{l}rot 21 x\\rot 21 y\\rot 21 z\\rot 21 u\\rot 21 v\end{tabular}} & row 21 c \\
+row 22 a & row 22 b & row 22 c \\
+row 23 a & row 23 b & row 23 c \\
+row 24 a & \rotatebox{-90}{\begin{tabular}{l}rot 24 x\\rot 24 y\\rot 24 z\\rot 24 u\\rot 24 v\end{tabular}} & row 24 c \\
+row 25 a & row 25 b & row 25 c \\
+row 26 a & row 26 b & row 26 c \\
+row 27 a & \rotatebox{-90}{\begin{tabular}{l}rot 27 x\\rot 27 y\\rot 27 z\\rot 27 u\\rot 27 v\end{tabular}} & row 27 c \\
+row 28 a & row 28 b & row 28 c \\
+row 29 a & row 29 b & row 29 c \\
+row 30 a & \rotatebox{-90}{\begin{tabular}{l}rot 30 x\\rot 30 y\\rot 30 z\\rot 30 u\\rot 30 v\end{tabular}} & row 30 c \\
+row 31 a & row 31 b & row 31 c \\
+row 32 a & row 32 b & row 32 c \\
+row 33 a & \rotatebox{-90}{\begin{tabular}{l}rot 33 x\\rot 33 y\\rot 33 z\\rot 33 u\\rot 33 v\end{tabular}} & row 33 c \\
+row 34 a & row 34 b & row 34 c \\
+row 35 a & row 35 b & row 35 c \\
+row 36 a & \rotatebox{-90}{\begin{tabular}{l}rot 36 x\\rot 36 y\\rot 36 z\\rot 36 u\\rot 36 v\end{tabular}} & row 36 c \\
+row 37 a & row 37 b & row 37 c \\
+row 38 a & row 38 b & row 38 c \\
+row 39 a & \rotatebox{-90}{\begin{tabular}{l}rot 39 x\\rot 39 y\\rot 39 z\\rot 39 u\\rot 39 v\end{tabular}} & row 39 c \\
+row 40 a & row 40 b & row 40 c \\
+row 41 a & row 41 b & row 41 c \\
+row 42 a & \rotatebox{-90}{\begin{tabular}{l}rot 42 x\\rot 42 y\\rot 42 z\\rot 42 u\\rot 42 v\end{tabular}} & row 42 c \\
+row 43 a & row 43 b & row 43 c \\
+row 44 a & row 44 b & row 44 c \\
+row 45 a & \rotatebox{-90}{\begin{tabular}{l}rot 45 x\\rot 45 y\\rot 45 z\\rot 45 u\\rot 45 v\end{tabular}} & row 45 c \\
+row 46 a & row 46 b & row 46 c \\
+row 47 a & row 47 b & row 47 c \\
+row 48 a & \rotatebox{-90}{\begin{tabular}{l}rot 48 x\\rot 48 y\\rot 48 z\\rot 48 u\\rot 48 v\end{tabular}} & row 48 c \\
+row 49 a & row 49 b & row 49 c \\
+row 50 a & row 50 b & row 50 c \\
+row 51 a & \rotatebox{-90}{\begin{tabular}{l}rot 51 x\\rot 51 y\\rot 51 z\\rot 51 u\\rot 51 v\end{tabular}} & row 51 c \\
+row 52 a & row 52 b & row 52 c \\
+row 53 a & row 53 b & row 53 c \\
+row 54 a & \rotatebox{-90}{\begin{tabular}{l}rot 54 x\\rot 54 y\\rot 54 z\\rot 54 u\\rot 54 v\end{tabular}} & row 54 c \\
+row 55 a & row 55 b & row 55 c \\
+row 56 a & row 56 b & row 56 c \\
+row 57 a & \rotatebox{-90}{\begin{tabular}{l}rot 57 x\\rot 57 y\\rot 57 z\\rot 57 u\\rot 57 v\end{tabular}} & row 57 c \\
+row 58 a & row 58 b & row 58 c \\
+row 59 a & row 59 b & row 59 c \\
+row 60 a & \rotatebox{-90}{\begin{tabular}{l}rot 60 x\\rot 60 y\\rot 60 z\\rot 60 u\\rot 60 v\end{tabular}} & row 60 c \\
+row 61 a & row 61 b & row 61 c \\
+row 62 a & row 62 b & row 62 c \\
+row 63 a & \rotatebox{-90}{\begin{tabular}{l}rot 63 x\\rot 63 y\\rot 63 z\\rot 63 u\\rot 63 v\end{tabular}} & row 63 c \\
+row 64 a & row 64 b & row 64 c \\
+row 65 a & row 65 b & row 65 c \\
+row 66 a & \rotatebox{-90}{\begin{tabular}{l}rot 66 x\\rot 66 y\\rot 66 z\\rot 66 u\\rot 66 v\end{tabular}} & row 66 c \\
+row 67 a & row 67 b & row 67 c \\
+row 68 a & row 68 b & row 68 c \\
+row 69 a & \rotatebox{-90}{\begin{tabular}{l}rot 69 x\\rot 69 y\\rot 69 z\\rot 69 u\\rot 69 v\end{tabular}} & row 69 c \\
+row 70 a & row 70 b & row 70 c \\
+row 71 a & row 71 b & row 71 c \\
+row 72 a & \rotatebox{-90}{\begin{tabular}{l}rot 72 x\\rot 72 y\\rot 72 z\\rot 72 u\\rot 72 v\end{tabular}} & row 72 c \\
+row 73 a & row 73 b & row 73 c \\
+row 74 a & row 74 b & row 74 c \\
+row 75 a & \rotatebox{-90}{\begin{tabular}{l}rot 75 x\\rot 75 y\\rot 75 z\\rot 75 u\\rot 75 v\end{tabular}} & row 75 c \\
+row 76 a & row 76 b & row 76 c \\
+row 77 a & row 77 b & row 77 c \\
+row 78 a & \rotatebox{-90}{\begin{tabular}{l}rot 78 x\\rot 78 y\\rot 78 z\\rot 78 u\\rot 78 v\end{tabular}} & row 78 c \\
+row 79 a & row 79 b & row 79 c \\
+row 80 a & row 80 b & row 80 c \\
+row 81 a & \rotatebox{-90}{\begin{tabular}{l}rot 81 x\\rot 81 y\\rot 81 z\\rot 81 u\\rot 81 v\end{tabular}} & row 81 c \\
+row 82 a & row 82 b & row 82 c \\
+row 83 a & row 83 b & row 83 c \\
+row 84 a & \rotatebox{-90}{\begin{tabular}{l}rot 84 x\\rot 84 y\\rot 84 z\\rot 84 u\\rot 84 v\end{tabular}} & row 84 c \\
+row 85 a & row 85 b & row 85 c \\
+row 86 a & row 86 b & row 86 c \\
+row 87 a & \rotatebox{-90}{\begin{tabular}{l}rot 87 x\\rot 87 y\\rot 87 z\\rot 87 u\\rot 87 v\end{tabular}} & row 87 c \\
+row 88 a & row 88 b & row 88 c \\
+row 89 a & row 89 b & row 89 c \\
+row 90 a & \rotatebox{-90}{\begin{tabular}{l}rot 90 x\\rot 90 y\\rot 90 z\\rot 90 u\\rot 90 v\end{tabular}} & row 90 c \\
+row 91 a & row 91 b & row 91 c \\
+row 92 a & row 92 b & row 92 c \\
+row 93 a & \rotatebox{-90}{\begin{tabular}{l}rot 93 x\\rot 93 y\\rot 93 z\\rot 93 u\\rot 93 v\end{tabular}} & row 93 c \\
+row 94 a & row 94 b & row 94 c \\
+row 95 a & row 95 b & row 95 c \\
+row 96 a & \rotatebox{-90}{\begin{tabular}{l}rot 96 x\\rot 96 y\\rot 96 z\\rot 96 u\\rot 96 v\end{tabular}} & row 96 c \\
+row 97 a & row 97 b & row 97 c \\
+row 98 a & row 98 b & row 98 c \\
+row 99 a & \rotatebox{-90}{\begin{tabular}{l}rot 99 x\\rot 99 y\\rot 99 z\\rot 99 u\\rot 99 v\end{tabular}} & row 99 c \\
+row 100 a & row 100 b & row 100 c \\
+row 101 a & row 101 b & row 101 c \\
+row 102 a & \rotatebox{-90}{\begin{tabular}{l}rot 102 x\\rot 102 y\\rot 102 z\\rot 102 u\\rot 102 v\end{tabular}} & row 102 c \\
+row 103 a & row 103 b & row 103 c \\
+row 104 a & row 104 b & row 104 c \\
+row 105 a & \rotatebox{-90}{\begin{tabular}{l}rot 105 x\\rot 105 y\\rot 105 z\\rot 105 u\\rot 105 v\end{tabular}} & row 105 c \\
+row 106 a & row 106 b & row 106 c \\
+row 107 a & row 107 b & row 107 c \\
+row 108 a & \rotatebox{-90}{\begin{tabular}{l}rot 108 x\\rot 108 y\\rot 108 z\\rot 108 u\\rot 108 v\end{tabular}} & row 108 c \\
+row 109 a & row 109 b & row 109 c \\
+row 110 a & row 110 b & row 110 c \\
+row 111 a & \rotatebox{-90}{\begin{tabular}{l}rot 111 x\\rot 111 y\\rot 111 z\\rot 111 u\\rot 111 v\end{tabular}} & row 111 c \\
+row 112 a & row 112 b & row 112 c \\
+row 113 a & row 113 b & row 113 c \\
+row 114 a & \rotatebox{-90}{\begin{tabular}{l}rot 114 x\\rot 114 y\\rot 114 z\\rot 114 u\\rot 114 v\end{tabular}} & row 114 c \\
+row 115 a & row 115 b & row 115 c \\
+row 116 a & row 116 b & row 116 c \\
+row 117 a & \rotatebox{-90}{\begin{tabular}{l}rot 117 x\\rot 117 y\\rot 117 z\\rot 117 u\\rot 117 v\end{tabular}} & row 117 c \\
+row 118 a & row 118 b & row 118 c \\
+row 119 a & row 119 b & row 119 c \\
+row 120 a & \rotatebox{-90}{\begin{tabular}{l}rot 120 x\\rot 120 y\\rot 120 z\\rot 120 u\\rot 120 v\end{tabular}} & row 120 c \\
+\end{longtable}
+\end{document}

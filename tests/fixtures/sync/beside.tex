@@ -1,0 +1,34 @@
+% Lines beside other lines: upright text where SyncTeX recorded turned text,
+% before the turn, and minipages side by side. Rebuild with:
+%   pdflatex -synctex=1 -interaction=nonstopmode beside.tex
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{graphicx}
+\begin{document}
+\noindent\rotatebox{90}{\parbox{11cm}{%
+Turned lorem ipsum dolor sit amet, a paragraph that graphicx turns around, long enough for a few lines of its own across the width of the box before the turn.
+}}\hspace{1em}%
+\begin{minipage}[b]{13cm}
+Upright text alpha, a line of the source of its own.\par
+Upright text beta, a line of the source of its own.\par
+Upright text gamma, a line of the source of its own.\par
+Upright text delta, a line of the source of its own.\par
+Upright text epsilon, a line of the source of its own.\par
+Upright text zeta, a line of the source of its own.\par
+Upright text eta, a line of the source of its own.\par
+Upright text theta, a line of the source of its own.\par
+\end{minipage}
+\newpage
+\noindent\begin{minipage}[t]{.45\textwidth}
+Left column one, a line of its own.\par
+Left column two, a line of its own.\par
+Left column three, a line of its own.\par
+Left column four, a line of its own.\par
+\end{minipage}\hfill
+\begin{minipage}[t]{.45\textwidth}
+Right column one, a line of its own.\par
+Right column two, a line of its own.\par
+Right column three, a line of its own.\par
+Right column four, a line of its own.\par
+\end{minipage}
+\end{document}

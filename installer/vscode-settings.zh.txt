@@ -1,0 +1,34 @@
+﻿VS Code 的设置
+
+加上之后，LaTeX Workshop 就用 texpeek 显示 PDF，源码和 PDF 之间可以双向跳转。
+程序的路径已经填好了。
+
+1. 在 VS Code 里装好 LaTeX Workshop 扩展。
+2. 按 Ctrl+Shift+P，选「首选项: 打开用户设置(JSON)」
+   （Preferences: Open User Settings (JSON)），把两条横线之间的内容加到
+   文件里已有的 { } 中间，和别的设置之间用逗号隔开。
+   文件里如果已经有同名的设置（比如以前给 SumatraPDF 或旧版 texpeek 写的），
+   先把旧的删掉：两条同名时，靠下的那一条才生效。
+
+----------------------------------------------------------------------
+"latex-workshop.view.pdf.viewer": "external",
+"latex-workshop.view.pdf.external.viewer.command": "@@EXE@@",
+"latex-workshop.view.pdf.external.viewer.args": ["%PDF%"],
+"latex-workshop.view.pdf.external.synctex.command": "@@EXE@@",
+"latex-workshop.view.pdf.external.synctex.args": [
+  "--forward-search", "%TEX%", "%LINE%", "%PDF%"
+]
+----------------------------------------------------------------------
+
+然后在 .tex 文件里：
+
+  Ctrl+Alt+V   用 texpeek 打开 PDF
+  Ctrl+Alt+J   PDF 跳到光标所在的行
+  在 texpeek 里双击 PDF：回到源码
+
+编译完以后，PDF 停在你正在看的位置。如果它跳走了，就在 VS Code 的设置里找到
+带 synctex.afterBuild 的那一行，把它删掉：有它在，LaTeX Workshop 每次编译完都会让
+PDF 跳到光标所在的行，和按 Ctrl+Alt+J 一样。
+
+以后卸载 texpeek 的话，把 VS Code 里的这几项设置也删掉，否则它会一直去找
+texpeek，按键没有反应。

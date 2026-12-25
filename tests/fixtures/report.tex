@@ -1,0 +1,86 @@
+% References in a report, for the tests of the previews of links: what is
+% easy to mistake for something else.
+% Rebuild: pdflatex report.tex (three times).
+\documentclass{report}
+\usepackage[a4paper,margin=3cm]{geometry}
+\usepackage{amsmath,amsthm,caption,float,tikz}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+\newtheorem{theorem}{Theorem}
+\floatstyle{ruled}
+\newfloat{algorithm}{tbp}{loa}
+\floatname{algorithm}{Algorithm}
+\newcommand{\filler}{The quick brown fox jumps over the lazy dog while the
+  previewer redraws the page. }
+\newcommand{\para}{\filler\filler\filler\par}
+\newcommand{\cross}[1]{\begin{tikzpicture}[scale=#1]
+  \draw (0,0) rectangle (4,3);
+  \draw (0,0) -- (4,3);
+  \draw (0,3) -- (4,0);
+\end{tikzpicture}}
+\begin{document}
+
+\chapter{References}
+\begin{itemize}
+\item A chapter, Chapter~\ref{ch:two}.
+\item The rows of a block of equations, \eqref{eq:one}, \eqref{eq:two} and
+  \eqref{eq:three}, and an equation after a few words, \eqref{eq:words}.
+\item A figure that is all slanted lines, Figure~\ref{fig:tree}, and two side
+  by side, Figure~\ref{fig:left} and Figure~\ref{fig:right}.
+\item Two algorithms, Algorithm~\ref{alg:one} and Algorithm~\ref{alg:two}.
+\item A theorem with a formula in it, Theorem~\ref{thm:formula}.
+\end{itemize}
+
+\chapter{A chapter with a title that goes on in a second line}\label{ch:two}
+\para
+\begin{align}
+  a &= b + c \label{eq:one} \\
+  d &= e + f \label{eq:two} \\
+  g &= h + i \label{eq:three}
+\end{align}
+\para
+Then we have
+\begin{equation}\label{eq:words}
+  x + y = z.
+\end{equation}
+\para
+\begin{theorem}\label{thm:formula}
+  For all numbers in the space we have
+  \[ \|x\| \le C \|Tx\| \]
+  where the constant depends only on the operator.
+\end{theorem}
+\para
+\newpage
+\para
+\begin{figure}[h!]
+  \centering
+  \begin{tikzpicture}[level distance=12mm]
+    \node {root} child {node {left}} child {node {right}};
+  \end{tikzpicture}
+  \caption{A tree.}\label{fig:tree}
+\end{figure}
+\para
+\begin{figure}[h!]
+  \begin{minipage}{0.48\textwidth}
+    \captionsetup{type=figure}
+    \centering\cross{0.9}
+    \caption{The first of two.}\label{fig:left}
+  \end{minipage}\hfill
+  \begin{minipage}{0.48\textwidth}
+    \captionsetup{type=figure}
+    \centering\cross{0.9}
+    \caption{The second of two, with words enough for another line below
+      it.}\label{fig:right}
+  \end{minipage}
+\end{figure}
+\para
+\begin{algorithm}[h!]
+  \caption{The first}\label{alg:one}
+  Take a word. \\ Look for it. \\ Stop at the first.
+\end{algorithm}
+\para
+\begin{algorithm}[h!]
+  \caption{The second}\label{alg:two}
+  Take two words. \\ Look for both. \\ Stop at the last.
+\end{algorithm}
+\para
+\end{document}

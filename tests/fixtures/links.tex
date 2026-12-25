@@ -1,0 +1,76 @@
+% Links, references and text to search and select, for the tests of
+% following links, their previews, searching and copying.
+% Rebuild: pdflatex links.tex (three times).
+\documentclass{article}
+\usepackage[a4paper,margin=3cm]{geometry}
+\usepackage{amsmath}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+\newcommand{\filler}{The quick brown fox jumps over the lazy dog while the
+  previewer redraws the page. }
+\newcommand{\para}{\filler\filler\filler\filler\par}
+\begin{document}
+\title{Links and text for texpeek}
+\author{texpeek tests}
+\date{}
+\maketitle
+
+\section{Introduction}\label{sec:intro}
+This document tests links. A click on a reference goes to its target, and
+resting the pointer on one shows the target in a small card.
+Equation~\eqref{eq:scale} is on page~\pageref{eq:scale}, the figure is
+Figure~\ref{fig:box}, the last section is Section~\ref{sec:end}, and the
+references are \cite{knuth} and \cite{lamport}.
+The project page is \url{https://example.com/texpeek} and a
+\href{mailto:someone@example.com}{mail address} follows it.\footnote{A
+footnote, with its own link back from the mark.}
+
+\para
+
+Search this document for the word needle: there are six matches. Two more
+are in this paragraph, this needle and this needle. The others are on later
+pages.
+
+\para\para
+
+\section{Searching and selecting}\label{sec:search}
+Select this sentence with the mouse and copy it. When a line ends in the
+middle of a word, its two halves are joined in the copy: this line ends in a
+hyphen-\newline
+ated word, and a search for hyphenated finds it.
+
+\para\para\para
+
+\newpage
+\section{An equation and a figure}
+The scale of a page $w$ points wide in a view $v$ pixels wide is
+\begin{equation}\label{eq:scale}
+  s = \frac{v - 2m}{w},
+\end{equation}
+where $m$ is the margin. Back to Section~\ref{sec:intro}.
+
+\para
+
+\begin{figure}[h]
+  \centering
+  \fbox{\rule{0pt}{3cm}\rule{6cm}{0pt}}
+  \caption{A framed box standing in for a figure.}\label{fig:box}
+\end{figure}
+
+Here is the fourth needle, far from the first three.
+
+\para\para\para
+
+\newpage
+\section{The end}\label{sec:end}
+The fifth needle is on the last page, and so is the last Needle, with a
+capital letter. Go back to Equation~\eqref{eq:scale} or to
+Section~\ref{sec:search}.
+
+\para
+
+\begin{thebibliography}{9}
+\bibitem{knuth} Donald E. Knuth. \emph{The \TeX book}. Addison-Wesley, 1984.
+\bibitem{lamport} Leslie Lamport. \emph{\LaTeX: A Document Preparation
+  System}. Addison-Wesley, second edition, 1994.
+\end{thebibliography}
+\end{document}

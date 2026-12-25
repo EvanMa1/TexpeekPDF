@@ -1,0 +1,50 @@
+% Slides, for the tests of the previews of links: there the place of a label
+% is where the label is, below the caption.
+% Rebuild: pdflatex beamer.tex (three times).
+\documentclass{beamer}
+\usepackage{amsmath}
+\setbeamertemplate{caption}[numbered]
+\begin{document}
+
+\begin{frame}{References}
+  See Figure~\ref{fig:box}, Table~\ref{tab:sizes} and
+  equations~\eqref{eq:first} and~\eqref{eq:second}.
+\end{frame}
+
+\begin{frame}{A figure}
+  Some words above it.
+  \begin{figure}
+    \setlength{\unitlength}{1mm}
+    \begin{picture}(50,25)
+      \put(0,0){\framebox(50,25){a box}}
+    \end{picture}
+    \caption{A box.}\label{fig:box}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{A table}
+  \begin{table}
+    \begin{tabular}{lr}
+      \hline
+      Name & Size \\ \hline
+      small & 10 \\
+      large & 1000 \\ \hline
+    \end{tabular}
+    \caption{Two sizes.}\label{tab:sizes}
+  \end{table}
+\end{frame}
+
+\begin{frame}{Equations}
+  The first of them is
+  \begin{equation}\label{eq:first}
+    a^2 + b^2 = c^2
+  \end{equation}
+  and the second one is
+  \begin{equation}
+    e = m c^2 \label{eq:second}
+  \end{equation}
+  \begin{theorem}
+    All is well.
+  \end{theorem}
+\end{frame}
+\end{document}

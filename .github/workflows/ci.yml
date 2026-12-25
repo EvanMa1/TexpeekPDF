@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Make a draft of the release of the version in Cargo.toml
+        type: boolean
+      notes:
+        description: What is new in it, for the draft
+        type: string
+
+# A newer push to the same branch makes the older run's build useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  windows:
+    name: Windows (tests, release build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - name: Check that texpeek.exe needs no Visual C++ runtime DLLs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents target\release\texpeek.exe | Out-String
+          Write-Output $deps
+          if ($deps -match '(?i)(vcruntime|msvcp)\d+') { throw 'texpeek.exe depends on the Visual C++ runtime' }
+      - name: Check that texpeek.exe starts and prints its version
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\texpeek.exe -ArgumentList '--version' -RedirectStandardOutput version.txt -NoNewWindow -Wait -PassThru
+          $v = Get-Content version.txt -Raw
+          Write-Output "exit $($p.ExitCode): $v"
+          if ($p.ExitCode -ne 0 -or $v -notmatch '^texpeek \d') { throw 'unexpected --version result' }
+      - name: Check that texpeek.exe has its icon and its version
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target\release\texpeek.exe).Path
+          $about = (Get-Item $exe).VersionInfo
+          $about | Format-List FileDescription, ProductName, ProductVersion, FileVersionRaw
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($about.FileDescription -ne 'texpeek' -or $about.ProductVersion -ne $version) { throw 'unexpected properties' }
+          Add-Type -Namespace Win -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint n);'
+          $icons = [Win.Shell]::ExtractIconExW($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+          if ($icons -ne 1) { throw "$icons icons" }
+      - name: Put texpeek.exe, its installer and the test documents in one folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\texpeek.exe dist\
+          Copy-Item LICENSE dist\LICENSE.txt
+          python scripts\licenses.py dist\THIRD-PARTY.txt
+          if ($LASTEXITCODE -ne 0) { throw 'the licenses are not complete' }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" installer\texpeek.iss
+          if ($LASTEXITCODE -ne 0) { throw 'the installer was not made' }
+          Copy-Item tests\fixtures\sync dist\sync -Recurse
+          Copy-Item tests\fixtures\outline.pdf dist\
+          Copy-Item tests\fixtures\links.pdf dist\
+          Copy-Item tests\fixtures\refs.pdf dist\
+          Copy-Item tests\fixtures\chinese.pdf dist\
+          Copy-Item tests\fixtures\mixed.pdf dist\
+      - name: Check that the installer installs, updates and leaves nothing behind
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:LOCALAPPDATA\Programs\texpeek"
+          function Run($file) {
+            $p = Start-Process $file '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$file ended with $($p.ExitCode)" }
+          }
+          1..2 | ForEach-Object { Run dist\texpeek-windows-x64-setup.exe }
+          if ((Get-FileHash $dir\texpeek.exe).Hash -ne (Get-FileHash dist\texpeek.exe).Hash) { throw 'another texpeek.exe' }
+          $text = Get-Content $dir\vscode-settings.txt -Raw -Encoding utf8
+          $settings = "{$(($text -split '(?m)^-{20,}\s*$')[1])}" | ConvertFrom-Json
+          foreach ($k in 'viewer', 'synctex') {
+            if (-not (Test-Path $settings."latex-workshop.view.pdf.external.$k.command")) { throw "no program in the settings: $k" }
+          }
+          if ($settings.PSObject.Properties.Name -match 'afterBuild') { throw 'the settings have LaTeX Workshop search after each build' }
+          Run $dir\unins000.exe
+          Start-Sleep 3
+          $left = @($dir, 'HKCU:\Software\texpeek', 'HKCU:\Software\Classes\texpeek.pdf') | Where-Object { Test-Path $_ }
+          if ($left) { throw "left behind: $left" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texpeek-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Draft of the release
+    if: inputs.release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: texpeek-windows-x64
+          path: dist
+      - name: Pack texpeek.exe and make a draft with it and the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "::error::v$version is there already: delete the draft, or raise the version in Cargo.toml"; exit 1
+          fi
+          (cd dist && zip -9 ../texpeek-windows-x64.zip texpeek.exe LICENSE.txt THIRD-PARTY.txt)
+          # Publishing it makes the tag.
+          gh release create "v$version" dist/texpeek-windows-x64-setup.exe texpeek-windows-x64.zip --draft \
+            --target "$GITHUB_SHA" --title "TexpeekPDF $version" --notes "$NOTES"

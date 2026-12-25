@@ -1,0 +1,45 @@
+% Paragraphs of several source lines, a few words each, turned (by rotating's
+% turn environment, whose text TeX reads line by line, unlike the argument of
+% \rotatebox) and on a landscape page: each word leads back to its own line.
+% Rebuild with:
+%   pdflatex -synctex=1 -interaction=nonstopmode words.tex
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{pdflscape}
+\usepackage{rotating}
+\begin{document}
+\begin{turn}{90}
+\begin{minipage}{18cm}
+w13a w13b w13c w13d
+w14a w14b w14c w14d
+w15a w15b w15c w15d
+w16a w16b w16c w16d
+w17a w17b w17c w17d
+w18a w18b w18c w18d
+w19a w19b w19c w19d
+w20a w20b w20c w20d
+w21a w21b w21c w21d
+w22a w22b w22c w22d
+w23a w23b w23c w23d
+w24a w24b w24c w24d
+\end{minipage}
+\end{turn}
+\begin{landscape}
+w28a w28b w28c w28d
+w29a w29b w29c w29d
+w30a w30b w30c w30d
+w31a w31b w31c w31d
+w32a w32b w32c w32d
+w33a w33b w33c w33d
+w34a w34b w34c w34d
+w35a w35b w35c w35d
+w36a w36b w36c w36d
+w37a w37b w37c w37d
+w38a w38b w38c w38d
+w39a w39b w39c w39d
+w40a w40b w40c w40d
+w41a w41b w41c w41d
+w42a w42b w42c w42d
+w43a w43b w43c w43d
+\end{landscape}
+\end{document}

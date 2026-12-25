@@ -1,0 +1,20 @@
+% Chinese text to select and copy: paragraphs of several lines, with words
+% in Latin letters, and a list. The font of a copy is embedded in part only.
+% Built with XeLaTeX (twice): xelatex chinese.tex
+\documentclass[12pt,fontset=fandol]{ctexart}
+\usepackage[paperwidth=152mm,paperheight=200mm,margin=16mm]{geometry}
+\pagestyle{empty}
+\begin{document}
+\section{清晨的小路}
+
+清晨的风从松林里吹过来，带着一点潮湿的气味。小路沿着山坡向下，一直通到木桥旁边。有人在桥头停下，看水里的云慢慢散开，又慢慢聚在一起，过了很久才继续往前走。
+
+桥的另一头挂着一块牌子，写着 Blue Lake 的方向，下面画着一只飞鸟。孩子们数了 12 只鸭子，又在 Morning Walk 的地图上画了一个圈，约好明天再来看它们。
+
+\begin{itemize}
+\item 第一条短的说明。
+\item 第二条说明要长一些，好让它在这一页的宽度里排成两行，看看复制出来是不是仍然在同一段里。
+\end{itemize}
+
+公式也在段落里：设 $x + y = 3$，则 $x$ 随 $y$ 减小，这一句话同样要排成两行才能看出行末的接法对不对。
+\end{document}

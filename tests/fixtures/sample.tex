@@ -1,0 +1,31 @@
+% Test document for texpeek. Rebuild with:
+%   pdflatex -synctex=1 -interaction=nonstopmode sample.tex
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{amsmath}
+\title{texpeek sample document}
+\author{texpeek tests}
+\date{}
+\newcount\n
+\newcommand{\para}[1]{%
+  Paragraph #1. The quick brown fox jumps over the lazy dog while the
+  renderer draws this text into tiles. Each tile must line up with its
+  neighbours, so text that crosses a tile edge stays continuous.
+  Here is some inline math, $e^{i\pi} + 1 = 0$, and a sum,
+  $\sum_{k=1}^{n} k = \frac{n(n+1)}{2}$.\par}
+\begin{document}
+\maketitle
+\section{Introduction}
+\n=1 \loop \para{\the\n}\advance\n by 1 \ifnum\n<9 \repeat
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+\end{equation}
+\section{A figure}
+\begin{center}
+  \fbox{\rule{0pt}{40mm}\rule{80mm}{0pt}}\\[2mm]
+  Figure 1: a framed box standing in for a figure.
+\end{center}
+\n=9 \loop \para{\the\n}\advance\n by 1 \ifnum\n<40 \repeat
+\section{Conclusion}
+\n=40 \loop \para{\the\n}\advance\n by 1 \ifnum\n<60 \repeat
+\end{document}

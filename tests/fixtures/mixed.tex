@@ -1,0 +1,48 @@
+% Things that are not paragraphs, next to some that are: code, a table, a
+% line that sticks out, letters of formulas. The fonts of a copy are embedded
+% in part only.
+% Built with XeLaTeX (twice): xelatex mixed.tex
+\documentclass[12pt,fontset=fandol]{ctexart}
+\usepackage[paperwidth=152mm,paperheight=200mm,margin=16mm]{geometry}
+\usepackage{booktabs,multirow}
+\usepackage{unicode-math}
+\setmonofont{Latin Modern Mono}
+\pagestyle{empty}
+\begin{document}
+\noindent
+下面几行是命令，每行一条，复制出来也应该是每行一条，不能接成一行，也不能丢掉
+里面的空格：
+
+{\small\begin{verbatim}
+latexmk -xelatex -synctex=1 main.tex
+texpeek main.pdf --forward-search main.tex 42
+texpeek main.pdf
+\end{verbatim}}
+
+有一行太长，伸到了右边的空白里，路径是
+\texttt{D:/thesis/img/a.pdf}，
+这一段的其他行还是要接在一起，看看复制出来是不是仍然是一段，中间有没有多出
+换行。
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+方法 & $R^2$ & 召回率 \\
+\midrule
+第一种方法 & 0.91 & 0.82 \\
+第二种方法 & 0.93 & 0.85 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{enumerate}
+\item 第一条说明写得长一些，长到正好要占满一整行还多一点点，好看看它的第二行在哪里。
+\item 第二条。
+\end{enumerate}
+
+\noindent
+The cities 北京 and 上海 are named in this English sentence, and so is the
+writer 张三, whose name has a space on either side of it, as any other word.
+
+\noindent 设函数 $f(x) = αx + mc^2$，其中 $α$ 是常数。
+\end{document}
