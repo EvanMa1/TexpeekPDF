@@ -156,8 +156,12 @@ struct Window {
     name: String,
     #[cfg(windows)]
     handle: Option<platform::Handle>,
-    /// It is not there yet.
+    /// It is not there yet: it comes up at the end of the frame it was made
+    /// in.
     unborn: bool,
+    /// The window as part of whose frames this one is there (see
+    /// [`Core::show_others`]).
+    host: ViewportId,
     /// It is new, and only seen after this many frames more (see
     /// [`Window::unveil`]).
     veiled: u8,
@@ -457,6 +461,7 @@ impl Window {
             #[cfg(windows)]
             handle: None,
             unborn: true,
+            host: ViewportId::ROOT,
             veiled: 0,
             hidden: false,
             closing: false,
@@ -1046,6 +1051,14 @@ impl Core {
     /// one: as long as there are others, that is only put out of sight, and
     /// the last of them takes it along.
     fn close_window(&mut self, w: usize) {
+        let id = self.windows[w].id;
+        if w > 0 && self.windows.iter().any(|win| win.host == id) {
+            // The other one would go with it. The first window is to take
+            // that over before.
+            self.windows[w].closing = true;
+            self.sh.ctx.request_repaint_of(ViewportId::ROOT);
+            return;
+        }
         self.turn_to(w);
         for mut tab in std::mem::take(&mut self.windows[w].tabs) {
             tab.without_window();
@@ -1053,7 +1066,6 @@ impl Core {
             self.sh.cache.forget_docs(&tab.docs().collect::<Vec<_>>());
             self.closed.extend(tab.path.take());
         }
-        let id = self.windows[w].id;
         self.drag.take_if(|d| d.from == id || d.to == id);
         let ctx = self.sh.ctx.clone();
         // It goes once the first window has been drawn without it, which may
@@ -1098,6 +1110,7 @@ impl Core {
         let mut win = Window::new(id, &name, tab, Asleep::default());
         win.size = size;
         win.window_fitted = true;
+        win.host = self.windows[w].id;
         self.windows.push(win);
         let new = self.windows.len() - 1;
         self.entered(new);
@@ -1109,8 +1122,6 @@ impl Core {
             pointer: pointer_on_screen(ctx, self.windows[w].id),
             elsewhere: 0,
         });
-        // The first window has it come up.
-        ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     /// Where the pointer is to hold window `w`, whose content is as large as
@@ -1168,10 +1179,6 @@ impl Core {
             self.drag = None;
             return;
         };
-        if self.windows[new].unborn {
-            ctx.request_repaint();
-            return;
-        }
         let at = self.under_pointer(new, ctx);
         if let Some(at) = at {
             ctx.send_viewport_cmd_to(to, ViewportCommand::OuterPosition(at));
@@ -1188,7 +1195,9 @@ impl Core {
             let size = ctx.input_for(to, |i| i.content_rect().size());
             win.start_drag(ctx, self.grip(new, size).unwrap_or_default());
         } else {
-            ctx.request_repaint();
+            // It is the new one that is waited for: drawn over and over
+            // again, the old one could keep it from being drawn at all.
+            ctx.request_repaint_of(to);
             return;
         }
         self.drag = None;
@@ -1696,14 +1705,32 @@ impl Core {
         }
     }
 
-    /// Has the windows besides the first one be there, as part of its frame.
-    /// `later` gives what draws one of them when it needs to be drawn.
-    fn show_others<F>(&mut self, ctx: &egui::Context, later: impl Fn(ViewportId) -> F)
-    where
+    /// Has the windows be there that are up to window `host`, as part of its
+    /// frame: to egui, a window is there as long as the one it belongs to
+    /// says so in each of its frames. `later` gives what draws one of them
+    /// when it needs to be drawn.
+    ///
+    /// A new window belongs to the one its tab was dragged out of, and comes
+    /// up in the same frame. It must not wait for a frame of any other one:
+    /// Windows has the window on top drawn first, and while that has to be
+    /// drawn again and again, as during a drag, none of the others is. The
+    /// first window, which always stays, takes them all over with its next
+    /// frame.
+    fn show_others<F>(
+        &mut self,
+        host: ViewportId,
+        ctx: &egui::Context,
+        later: impl Fn(ViewportId) -> F,
+    ) where
         F: Fn(&mut egui::Ui) + Send + Sync + 'static,
     {
         for w in 1..self.windows.len() {
-            let win = &self.windows[w];
+            let win = &mut self.windows[w];
+            if host == ViewportId::ROOT {
+                win.host = host;
+            } else if win.host != host {
+                continue;
+            }
             let id = win.id;
             let builder = ViewportBuilder::default()
                 .with_title(&win.name)
@@ -1730,6 +1757,13 @@ impl Core {
             ctx.show_viewport_immediate(id, builder, |ui, _| self.first_frame(w, ui));
             // From now on it is drawn by itself.
             ctx.request_repaint();
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        if host == ViewportId::ROOT {
+            // Those that had to wait for this.
+            while let Some(w) = (1..self.windows.len()).find(|&w| self.windows[w].closing) {
+                self.close_window(w);
+            }
         }
     }
 
@@ -1860,21 +1894,26 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let mut core = lock(&self.core);
-        core.draw(ViewportId::ROOT, ui);
-        core.show_others(ui.ctx(), |id| {
-            let core = Arc::downgrade(&self.core);
-            move |ui: &mut egui::Ui| {
-                if let Some(core) = core.upgrade() {
-                    lock(&core).draw(id, ui);
-                }
-            }
-        });
+        draw_window(&self.core, ViewportId::ROOT, ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         lock(&self.core).finish();
     }
+}
+
+/// A frame of any of the windows.
+fn draw_window(core: &Arc<Mutex<Core>>, id: ViewportId, ui: &mut egui::Ui) {
+    let mut held = lock(core);
+    held.draw(id, ui);
+    held.show_others(id, ui.ctx(), |id| {
+        let core = Arc::downgrade(core);
+        move |ui: &mut egui::Ui| {
+            if let Some(core) = core.upgrade() {
+                draw_window(&core, id, ui);
+            }
+        }
+    });
 }
 
 /// The PDF a request is about.
@@ -2022,6 +2061,8 @@ mod tests {
         shapes: Vec<egui::epaint::ClippedShape>,
         /// What eframe has kept from a turn without a frame.
         kept: Vec<Event>,
+        /// When each window wants to be drawn again.
+        wanted: Vec<(ViewportId, Duration)>,
     }
 
     impl Window {
@@ -2046,6 +2087,7 @@ mod tests {
                 wakes: Duration::MAX,
                 shapes: Vec::new(),
                 kept: Vec::new(),
+                wanted: Vec::new(),
             }
         }
 
@@ -2080,14 +2122,14 @@ mod tests {
                     app.logic(&ui.ctx().clone());
                 }
                 app.draw(id, ui);
-                if id == ViewportId::ROOT {
-                    app.show_others(&ui.ctx().clone(), |_| |_: &mut egui::Ui| {});
-                }
+                app.show_others(id, &ui.ctx().clone(), |_| |_: &mut egui::Ui| {});
             });
             out.textures_delta.clear();
             let own = out.viewport_output.get(&id);
             self.wakes = own.map_or(Duration::MAX, |v| v.repaint_delay);
             self.again = self.wakes.is_zero();
+            let wanted = out.viewport_output.iter();
+            self.wanted = wanted.map(|(id, v)| (*id, v.repaint_delay)).collect();
             self.commands = own.map(|v| v.commands.clone()).unwrap_or_default();
             SYSTEM.with_borrow_mut(|s| {
                 s.info(id).events.clear();
@@ -3965,6 +4007,47 @@ mod tests {
             self.app.windows.last().unwrap().id
         }
 
+        /// Draws frames as Windows has them drawn, until `done`: of the
+        /// windows that want one, the one on top gets it. The others wait,
+        /// if need be for ever. `below` are the windows from the top down;
+        /// new ones come up above them.
+        fn top_first_until(&mut self, below: &[ViewportId], done: impl Fn(&App) -> bool) {
+            for _ in 0..50 {
+                if done(&self.app) {
+                    return;
+                }
+                let new = self.app.windows.iter().rev().map(|w| w.id);
+                let new = new.filter(|id| !below.contains(id));
+                let order: Vec<_> = new.chain(below.iter().copied()).collect();
+                let wants = |id: &&ViewportId| {
+                    let mut wanted = self.wanted.iter();
+                    wanted.any(|(of, delay)| of == *id && delay.is_zero())
+                };
+                match order.iter().find(wants) {
+                    Some(id) => self.frame_of(*id, Vec::new()),
+                    None => panic!("no window wants to be drawn"),
+                }
+            }
+            panic!("the windows further down have no chance");
+        }
+
+        /// Presses the mouse button on a tab of a window that is not the
+        /// first one, and moves it off the strip, without a frame of any
+        /// other window.
+        fn drag_in(&mut self, id: ViewportId, i: usize, to: Pos2) {
+            let row = Row::new(Rect::from_min_size(Pos2::ZERO, self.size), false).tabs;
+            let tabs = &self.app.windows[self.app.place_of(id).unwrap()].tabs;
+            let width = strip::tab_width(row.width(), tabs.len());
+            let from = row.left() + strip::width_of(i, width) + width / 2.0;
+            let from = pos2(from, row.center().y);
+            self.frame_of(id, vec![Event::PointerMoved(from)]);
+            self.frame_of(id, vec![press(from, true)]);
+            for part in [0.3, 0.6, 1.0] {
+                let at = from + (to - from) * part;
+                self.frame_of(id, vec![Event::PointerMoved(at)]);
+            }
+        }
+
         /// Draws frames of all windows until `done`.
         fn until_all(&mut self, done: impl Fn(&App) -> bool) {
             let end = Instant::now() + Duration::from_secs(20);
@@ -4100,13 +4183,10 @@ mod tests {
         w.frame_of(id, vec![Event::PointerMoved(from + vec2(0.0, 20.0))]);
         w.frame_of(id, vec![Event::PointerMoved(to)]);
         assert!(has(&w.app, 1, &[&c]) && has(&w.app, 2, &[&b]));
-        assert!(w.app.windows[2].unborn);
-        // What comes meanwhile for the file waits for the window.
-        w.frame_of(id, Vec::new());
+        assert!(!w.app.windows[2].unborn);
+        // The file can be asked for right away.
         w.ask(Message::Open { pdf: b.clone() });
         w.frame_of(id, Vec::new());
-        w.frame(Vec::new());
-        assert!(!w.app.windows[2].unborn);
         let new = w.app.windows[2].id;
         assert!(told(new).contains(&ViewportCommand::Visible(true)));
         w.frame_of(id, vec![press(to, false)]);
@@ -4238,6 +4318,105 @@ mod tests {
         assert!(texts(&w, ViewportId::ROOT).is_empty());
         w.drag(1, to);
         assert_eq!(w.app.windows.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file opened after a tab was dragged out is in the new window, and
+    /// can be dragged out of that one, too: nothing has to be done for it by
+    /// the first window, which may be out of turn as long as the one above it
+    /// is drawn again and again.
+    #[test]
+    fn a_tab_out_of_a_further_window_needs_no_other() {
+        let dir = folder("further", &["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+        let [a, b, c, d] = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone()]);
+        let mut below = vec![ViewportId::ROOT];
+        let to = pos2(300.0, 300.0);
+        let mut top = w.take_out(1);
+        // Out of the second window, and then out of the third one.
+        for (n, (old, new)) in [(&b, &c), (&c, &d)].into_iter().enumerate() {
+            w.focus_on(top);
+            w.open(new);
+            let at = n + 1;
+            assert!(has(&w.app, at, &[old, new]), "in the window used last");
+            w.until_all(|app| app.windows[at].active == 1 && !app.windows[at].tabs[1].waits());
+            below.insert(0, top);
+            forget_told();
+
+            w.drag_in(top, 1, to);
+            assert_eq!(w.app.windows.len(), at + 2);
+            let id = w.app.windows[at + 1].id;
+            w.top_first_until(&below, |app| !app.windows[at + 1].unborn);
+            assert!(has(&w.app, at + 1, &[new]));
+            assert!(told(id).contains(&ViewportCommand::Visible(true)));
+            // It stays, whichever of the others is drawn, and whichever not.
+            for _ in 0..3 {
+                w.frame_of(top, Vec::new());
+                w.frame_of(id, Vec::new());
+                assert!(SYSTEM.with_borrow(|s| s.there.contains(&id)));
+            }
+            w.frame_of(top, vec![press(to, false)]);
+            w.frame_of(top, Vec::new());
+            assert!(w.app.drag.is_none());
+            top = id;
+        }
+        // The first window has not been drawn since, and is now.
+        w.frame(Vec::new());
+        w.frame(Vec::new());
+        let ids: Vec<_> = w.app.windows.iter().map(|w| w.id).collect();
+        for id in ids {
+            w.frame_of(id, Vec::new());
+            assert_eq!(SYSTEM.with_borrow(|s| s.there.len()), 4);
+        }
+        assert!(has(&w.app, 0, &[&a]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A window can be closed right after a tab was dragged out of it: the
+    /// new one does not go with it, even if the first window has not been
+    /// drawn since the one that is closed came up.
+    #[test]
+    fn a_window_outlives_the_one_its_tab_came_from() {
+        let dir = folder("outlives", &["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+        let [a, b, c, d] = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone()]);
+        let second = w.take_out(1);
+        w.focus_on(second);
+        let to = pos2(300.0, 300.0);
+        let mut ids = vec![second];
+        for (at, file) in [(1, &c), (2, &d)] {
+            // Into the one that came up last, and out of it.
+            let old = *ids.last().unwrap();
+            w.app.show_file(at, file.clone(), false);
+            w.drag_in(old, 1, to);
+            w.frame_of(old, vec![press(to, false)]);
+            w.frame_of(old, Vec::new());
+            assert!(w.app.drag.is_none());
+            ids.push(w.app.windows.last().unwrap().id);
+        }
+        let there = |id| SYSTEM.with_borrow(|s| s.there.contains(&id));
+        let [second, third, fourth] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        w.app.close_tabs(2, |_| true);
+        for id in [third, fourth, second, third, second, fourth, second] {
+            w.frame_of(id, Vec::new());
+            assert!(there(fourth));
+        }
+        for _ in 0..3 {
+            w.frame(Vec::new());
+            assert!(there(second) && there(fourth));
+        }
+        assert!(!there(third));
+        assert!(has(&w.app, 0, &[&a]) && has(&w.app, 1, &[&b]) && has(&w.app, 2, &[&d]));
+        // They can be closed themselves.
+        for id in [second, fourth] {
+            close(&mut w, id);
+            w.frame(Vec::new());
+            w.frame(Vec::new());
+            assert!(!there(id));
+        }
+        assert_eq!(w.app.windows.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

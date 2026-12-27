@@ -50,9 +50,17 @@ itself. This has some consequences, all of them in `src/app.rs`:
 - egui makes a window for any viewport it hears of, by `request_repaint_of` as well. Nothing may
   name a window that has not been drawn yet or that is closed (`Core::wake`, `src/home.rs`). The
   tests notice it.
-- The first frame of a new window is drawn within one of the root and before it is seen, so that
-  it never shows a title bar. Windows does not keep what is drawn in a hidden window, though: until
-  something is drawn in it while it is up, it is kept out of sight in another way (`Window::unveil`).
+- egui keeps a window as long as the one it belongs to says in each of its frames that it is there
+  (`Core::show_others`). A new window belongs to the one its tab was dragged out of, and the root
+  takes it over with its next frame.
+- No window may wait for a frame of another one while it is drawn again and again itself. Windows
+  has the window on top drawn first, so the others may never get a frame. In 0.3.0 only the root
+  could bring up a new window, and a tab dragged out of any other one was gone, with everything
+  standing still. `top_first_until` in the tests draws windows in that order.
+- The first frame of a new window is drawn within the one its tab was dragged out in and before it
+  is seen, so that it never shows a title bar. Windows does not keep what is drawn in a hidden
+  window, though: until something is drawn in it while it is up, it is kept out of sight in another
+  way (`Window::unveil`).
 - A window that is minimized is not drawn, nor is anything of it called. The root looks after its
   tabs meanwhile.
 - If the root is not drawn for a quarter of a second, eframe hands what has come for it to whichever
