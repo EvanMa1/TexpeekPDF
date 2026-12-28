@@ -4,10 +4,13 @@
 //! moves the window there (see `frame`). Elsewhere the system draws a title
 //! bar of its own above it.
 
+use std::path::PathBuf;
+
 use egui::{Align2, Color32, Key, Rect, Sense, ViewportCommand, pos2, vec2};
 
 use crate::chrome::{self, Chrome, Icon, MENU_WIDTH, menu_item};
 use crate::editor::{self, InUse, Origin};
+use crate::recent;
 use crate::strip::STRIP;
 
 pub const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
@@ -125,16 +128,26 @@ pub fn show_title(ui: &mut egui::Ui, chrome: &Chrome, title: &Title) {
 }
 
 /// What was chosen in the menu.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
+    Open(PathBuf),
+    /// Whether the tabs are to be there again at the next start.
+    RestoreTabs(bool),
     InverseSearch,
     /// Open this address in the browser.
     Web(&'static str),
     Shortcuts,
 }
 
-/// The menu, and the button that opens it.
-pub fn show_menu(ui: &mut egui::Ui, chrome: &Chrome, rect: Rect) -> Option<Choice> {
+/// The menu, and the button that opens it. `files` are those read last, and
+/// `restores` whether the tabs are there again at the next start.
+pub fn show_menu(
+    ui: &mut egui::Ui,
+    chrome: &Chrome,
+    rect: Rect,
+    files: &[PathBuf],
+    restores: bool,
+) -> Option<Choice> {
     let response = ui.interact(rect, egui::Id::unique("menu"), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let fill = if open || response.is_pointer_button_down_on() {
@@ -155,12 +168,21 @@ pub fn show_menu(ui: &mut egui::Ui, chrome: &Chrome, rect: Rect) -> Option<Choic
         .gap(4.0)
         .show(|ui| {
             ui.set_width(150.0);
-            submenu(ui, chrome, "Settings", |ui| {
+            submenu(ui, chrome, "Recent files", RECENT_WIDTH, |ui| {
+                if files.is_empty() {
+                    note(ui, chrome, "None yet");
+                }
+                choice = choice.take().or(recent_files(ui, chrome, files));
+            });
+            submenu(ui, chrome, "Settings", MENU_WIDTH, |ui| {
                 if menu_item(ui, chrome, "Inverse search command…", "") {
                     choice = Some(Choice::InverseSearch);
                 }
+                if menu_switch(ui, chrome, "Restore tabs at start", restores) {
+                    choice = Some(Choice::RestoreTabs(!restores));
+                }
             });
-            submenu(ui, chrome, "Help", |ui| {
+            submenu(ui, chrome, "Help", MENU_WIDTH, |ui| {
                 if menu_item(ui, chrome, "Website", "") {
                     choice = Some(Choice::Web(WEBSITE));
                 }
@@ -171,22 +193,75 @@ pub fn show_menu(ui: &mut egui::Ui, chrome: &Chrome, rect: Rect) -> Option<Choic
                     choice = Some(Choice::Shortcuts);
                 }
                 chrome::menu_line(ui, chrome);
-                let (row, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                ui.painter().text(
-                    pos2(row.left() + 8.0, row.center().y),
-                    Align2::LEFT_CENTER,
-                    concat!("texpeek ", env!("CARGO_PKG_VERSION")),
-                    chrome::small(),
-                    chrome.text2,
-                );
+                note(ui, chrome, concat!("texpeek ", env!("CARGO_PKG_VERSION")));
             });
         });
     choice
 }
 
-/// A row of the menu that opens another menu beside it.
-fn submenu(ui: &mut egui::Ui, chrome: &Chrome, label: &str, items: impl FnOnce(&mut egui::Ui)) {
+/// A row of a menu that only says something.
+fn note(ui: &mut egui::Ui, chrome: &Chrome, text: &str) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    ui.painter().text(
+        pos2(row.left() + 8.0, row.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        chrome::small(),
+        chrome.text2,
+    );
+}
+
+/// The files read last, to open one of them.
+fn recent_files(ui: &mut egui::Ui, chrome: &Chrome, files: &[PathBuf]) -> Option<Choice> {
+    let mut choice = None;
+    // In a low window the list scrolls.
+    let height = (ui.ctx().content_rect().height() - 80.0).max(80.0);
+    let list = egui::ScrollArea::vertical().max_height(height);
+    list.min_scrolled_height(height).show(ui, |ui| {
+        for path in files {
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let mut is_cut = false;
+            let row = chrome::menu_row(ui, chrome, 28.0, false, |painter, rect| {
+                is_cut = recent::paint(painter, rect, chrome, path, body);
+            });
+            let name = path.display().to_string();
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, true, &name));
+            if row.clicked() {
+                choice = Some(Choice::Open(path.clone()));
+                ui.close();
+            }
+            if is_cut {
+                chrome::hint(row, &name);
+            }
+        }
+    });
+    choice
+}
+
+/// A row of a menu for something that is on or off. Returns whether it is to
+/// be changed.
+fn menu_switch(ui: &mut egui::Ui, chrome: &Chrome, label: &str, is_on: bool) -> bool {
+    let chosen = menu_item(ui, chrome, label, "");
+    if is_on {
+        // At the right end of the row, which is the last thing there.
+        let row = ui.min_rect();
+        let at = pos2(row.right() - 15.0, row.bottom() - 14.0);
+        chrome::paint_icon(ui.painter(), Icon::Check, at, 14.0, chrome.accent);
+    }
+    chosen
+}
+
+/// How wide the list of files is.
+const RECENT_WIDTH: f32 = 380.0;
+
+/// A row of the menu that opens another menu beside it, as wide as `width`.
+fn submenu(
+    ui: &mut egui::Ui,
+    chrome: &Chrome,
+    label: &str,
+    width: f32,
+    items: impl FnOnce(&mut egui::Ui),
+) {
     let body = egui::TextStyle::Body.resolve(ui.style());
     let row = chrome::menu_row(ui, chrome, 28.0, false, |painter, rect| {
         let y = rect.center().y;
@@ -202,7 +277,8 @@ fn submenu(ui: &mut egui::Ui, chrome: &Chrome, label: &str, items: impl FnOnce(&
     });
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, true, label));
     egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
-        ui.set_width(MENU_WIDTH);
+        // In a narrow window not wider than there is room for.
+        ui.set_width(width.min(ui.ctx().content_rect().width() - 40.0));
         items(ui);
     });
 }

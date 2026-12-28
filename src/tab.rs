@@ -22,6 +22,7 @@ use crate::mention::{self, Mention};
 use crate::outline;
 use crate::paper::Look;
 use crate::platform;
+use crate::recent;
 use crate::refer;
 use crate::render::{DocInfo, Reply, Request, Worker};
 use crate::state;
@@ -46,6 +47,8 @@ const MISMATCH_WAIT: Duration = Duration::from_secs(2);
 /// has shown nothing yet is searched again: the search can be asked for before
 /// the new PDF is loaded, and the page may not be in the old one.
 const FORWARD_REPEAT: Duration = Duration::from_secs(5);
+/// How long a file takes to open before it is said that it is being loaded.
+const LOADING_SHOWN: Duration = Duration::from_millis(250);
 /// How long an error about something outside texpeek is shown.
 const ERROR_SHOWN: Duration = Duration::from_secs(10);
 /// How long a dark color is given to be drawn before the next one chosen
@@ -56,6 +59,13 @@ const LOOK_WAIT: Duration = Duration::from_secs(2);
 /// How often the reading position is noted, to be remembered, while the
 /// view is moving.
 const NOTE_EVERY: Duration = Duration::from_secs(1);
+/// In the window with no document: how high a row of the list of files is
+/// and what is above the first, how far it is from what is above it, and how
+/// many there are at most.
+const RECENT_ROW: f32 = 30.0;
+const RECENT_HEAD: f32 = 26.0;
+const RECENT_GAP: f32 = 18.0;
+const RECENT_SHOWN: usize = 8;
 /// How long the view rests before its new position is noted.
 const NOTE_REST: Duration = Duration::from_millis(100);
 /// Room left above an outline entry's or a link's place when going to it,
@@ -346,6 +356,9 @@ pub struct Tab {
     pub loading: Option<u64>,
     /// Why the file could not be opened, if there is nothing to show.
     failed: Option<String>,
+    /// When it was asked to be opened, and whether it has been drawn since.
+    opened_at: Instant,
+    drawn_once: bool,
     error: Option<OpenError>,
     /// A forward search result for the document being opened.
     pending_forward: Option<synctex::Forward>,
@@ -448,6 +461,8 @@ impl Tab {
             reload_anchor: None,
             loading: None,
             failed: None,
+            opened_at: Instant::now(),
+            drawn_once: false,
             error: None,
             pending_forward: None,
             last_forward: None,
@@ -1031,9 +1046,27 @@ impl Tab {
         let doc = self.worker.new_doc_id();
         self.path = Some(path.clone());
         self.loading = Some(doc);
+        self.opened_at = Instant::now();
         self.worker.send(Request::Open { doc, path });
         // Another texpeek may have shown it since this one started.
         sh.store.refresh();
+    }
+
+    /// The tab is for `path`, which is only opened once it is shown.
+    pub fn put_off(&mut self, sh: &mut Shared, path: PathBuf) {
+        let ctx = &sh.ctx.clone();
+        sh.cjk.ensure_for(ctx, &path.to_string_lossy());
+        self.path = Some(path);
+    }
+
+    pub fn is_put_off(&self) -> bool {
+        self.path.is_some() && !self.is_ready() && self.loading.is_none()
+    }
+
+    /// Whether the file is known not to bring texpeek down: it has been drawn
+    /// once, or it was opened by the texpeek before.
+    pub fn is_sound(&self) -> bool {
+        self.drawn_once || self.failed.is_some() || self.is_put_off()
     }
 
     /// Opens the file again if it could not be opened. It is opened by
@@ -2275,7 +2308,13 @@ impl Tab {
             return;
         }
         let view = ui.max_rect();
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.is_put_off() {
+            // Most are there before that can be read.
+            let rest = LOADING_SHOWN.saturating_sub(self.opened_at.elapsed());
+            if !rest.is_zero() {
+                ui.ctx().request_repaint_after(rest);
+                return;
+            }
             ui.painter().text(
                 view.center(),
                 egui::Align2::CENTER_CENTER,
@@ -2286,7 +2325,24 @@ impl Tab {
             return;
         }
         let size = vec2(400.0_f32.min(view.width() - 32.0).max(200.0), 218.0);
-        let card = Rect::from_center_size(view.center(), size);
+        // Below it the files read last, as many as there is room for.
+        let files = sh.recent.files(&sh.store, ui.ctx(), sh.window);
+        let room = view.height() - size.y - RECENT_GAP - RECENT_HEAD - 16.0;
+        let n = (room / RECENT_ROW).max(0.0) as usize;
+        let files = &files[..files.len().min(n).min(RECENT_SHOWN)];
+        let height = match files.len() {
+            0 => 0.0,
+            n => RECENT_GAP + RECENT_HEAD + RECENT_ROW * n as f32,
+        };
+        let middle = view.center() - vec2(0.0, height / 2.0);
+        let card = Rect::from_center_size(middle, size);
+        let list = Rect::from_min_size(
+            pos2(card.left(), card.bottom() + RECENT_GAP),
+            vec2(card.width(), height - RECENT_GAP),
+        );
+        if !files.is_empty() {
+            recent_list(sh, ui, chrome, list, files);
+        }
         let dash = chrome::mix(chrome.text2, chrome.canvas, 0.55);
         // A dashed outline with rounded corners.
         let outline: Vec<Pos2> = rounded_outline(card, 12.0);
@@ -2604,6 +2660,7 @@ impl Tab {
         self.layout = Some(lay);
 
         if complete {
+            self.drawn_once = true;
             self.leaving = None;
             if sh.look() != self.pages_look {
                 // On to the color chosen meanwhile.
@@ -2876,6 +2933,40 @@ impl Tab {
             _ => None,
         };
         self.preview(sh, chrome, lay, source, busy, origin, view)
+    }
+}
+
+/// The list of the files read last, in the window with no document.
+fn recent_list(sh: &mut Shared, ui: &mut egui::Ui, chrome: &Chrome, rect: Rect, files: &[PathBuf]) {
+    let caption = chrome::caption(ui, "RECENT FILES", chrome.text2);
+    let (head, rows) = rect.split_top_bottom_at_y(rect.top() + RECENT_HEAD);
+    let at = pos2(head.left() + 8.0, head.center().y - caption.size().y / 2.0);
+    ui.painter().galley(at, caption, chrome.text2);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    for (i, path) in files.iter().enumerate() {
+        let name = path.display().to_string();
+        sh.cjk.ensure_for(ui.ctx(), &name);
+        let corner = rows.min + vec2(0.0, RECENT_ROW * i as f32);
+        let row = Rect::from_min_size(corner, vec2(rows.width(), RECENT_ROW));
+        let response = ui.interact(row, egui::Id::unique(("recent", i)), Sense::click());
+        let fill = if response.is_pointer_button_down_on() {
+            Some(chrome.pressed(chrome.canvas))
+        } else if response.hovered() || response.has_focus() {
+            Some(chrome.hover(chrome.canvas))
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
+            ui.painter().rect_filled(row, 6.0, fill);
+        }
+        let is_cut = recent::paint(ui.painter(), row, chrome, path, body.clone());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        if response.clicked() {
+            sh.asked.push(Action::Open(vec![path.clone()]));
+        }
+        if is_cut {
+            chrome::hint(response, &name);
+        }
     }
 }
 

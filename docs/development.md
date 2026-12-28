@@ -24,7 +24,8 @@
 | `src/tiles.rs` | dividing pages into tiles |
 | `src/render.rs` | MuPDF, on a thread of its own: rendering (also the dark colors), text and links, search |
 | `src/outline.rs` | bookmarks, the sidebar |
-| `src/state.rs` | reading positions and settings: `state.txt`, written on a thread of its own |
+| `src/state.rs` | reading positions, open tabs and settings: `state.txt`, written on a thread of its own |
+| `src/recent.rs` | the list of the files read last: which of them are still there, looked up on threads of their own |
 | `src/cache.rs` | textures; the least recently used go first |
 | `src/watch.rs` | notices a rewritten PDF: loaded once it no longer changes and ends with `%%EOF` |
 | `src/fonts.rs` | the font of the interface (Segoe UI on Windows), and a Chinese one of the system when needed |
@@ -69,6 +70,17 @@ itself. This has some consequences, all of them in `src/app.rs`:
   window is drawn next. `Core::before` gives each its own.
 - The window a tab was dragged out of may never hear that the button was let go of, since the new
   one is in the way. It is told so (`Window::let_go`).
+
+## Tabs that come back
+
+`state.txt` has a line for each open tab, written whenever they change, so that they are there
+again even if the program was killed. Only the first texpeek, which the others hand their requests
+to, writes and reads them, and not one that runs as an administrator.
+
+At the next start each file gets its tab, but only the one that is shown is opened
+(`Tab::put_off`). A file whose first page has not been drawn yet is not written down while the
+program runs (`Core::keep_tabs`): should it bring the program down, it does so once and not at
+every start.
 
 ## Building on Windows
 

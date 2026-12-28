@@ -31,7 +31,8 @@ use crate::instance::{self, Inbox, Message};
 use crate::outline;
 use crate::paper::{Look, Paper};
 use crate::platform;
-use crate::state;
+use crate::recent::{self, Recent};
+use crate::state::{self, Tabs};
 use crate::strip;
 use crate::synctex::{Answer, Query, Searcher};
 use crate::tab::{ErrorKind, ForwardAsked, Tab};
@@ -41,6 +42,9 @@ use crate::wheel::Wheel;
 /// Files opened one after the other within this time are opened together:
 /// Explorer starts a texpeek for each of the files chosen in it.
 const TOGETHER: Duration = Duration::from_millis(500);
+/// How long the start waits to know which files of the tabs that were open
+/// are still there.
+const TABS_WAIT: Duration = Duration::from_millis(300);
 
 /// How large the content of a window is at first, and at least.
 pub const SIZE: Vec2 = vec2(860.0, 1000.0);
@@ -87,6 +91,8 @@ pub struct Shared {
     /// What is remembered between runs, and the thread that writes it.
     pub store: state::Store,
     pub settings: state::Settings,
+    /// The files read last.
+    pub recent: Recent,
     /// Where the numbers of tabs and documents come from.
     pub ids: Arc<AtomicU64>,
     /// A file is being opened that is shown as soon as it can be.
@@ -122,6 +128,9 @@ struct Core {
     unheard: Vec<Event>,
     /// The files of the tabs that were closed, the last one at the end.
     closed: Vec<PathBuf>,
+    /// The tabs as they are remembered for the next start. None if they are
+    /// not, or not any more.
+    kept: Option<Tabs>,
     /// When a file was last opened from outside.
     opened_at: Option<Instant>,
     /// Requests from texpeek processes started later.
@@ -608,13 +617,15 @@ impl Window {
 impl Core {
     /// `start` is what the command line asks for, and `more` the files to
     /// open behind that one; `messages` are the requests of texpeek
-    /// processes started later.
+    /// processes started later. With `keeps_tabs`, the tabs of the texpeek
+    /// before are there again, and these will be for the next one.
     fn new(
         cc: &eframe::CreationContext<'_>,
         (start, came): (instance::Request, Instant),
         more: Vec<PathBuf>,
         messages: Option<Inbox>,
         (store, mut settings): (state::Store, state::Settings),
+        keeps_tabs: bool,
     ) -> Core {
         // Ctrl +/- zoom the document, not the whole UI.
         cc.egui_ctx.options_mut(|o| {
@@ -654,6 +665,7 @@ impl Core {
             cjk: CjkFallback::default(),
             store,
             settings,
+            recent: Recent::default(),
             ids: Arc::new(AtomicU64::new(1)),
             loading: false,
             no_zoom: false,
@@ -674,10 +686,20 @@ impl Core {
             drag: None,
             unheard: Vec::new(),
             closed: Vec::new(),
+            kept: None,
             opened_at: None,
             messages,
             outcome_rx,
         };
+        if keeps_tabs {
+            if core.sh.settings.restore {
+                core.restore_tabs();
+            }
+            core.kept = Some(core.sh.store.tabs_before().clone());
+        }
+        // The list is there by the time the window is.
+        let ctx = &core.sh.ctx;
+        core.sh.recent.files(&core.sh.store, ctx, ViewportId::ROOT);
         let (pdf, editor) = (pdf_of(&start.message), start.editor);
         core.handle_message(&cc.egui_ctx, start.message, came, true);
         core.note_editor(pdf, editor.clone());
@@ -686,6 +708,64 @@ impl Core {
             core.note_editor(Some(path), editor.clone());
         }
         core
+    }
+
+    /// Has the tabs be there that were open when texpeek was last closed. A
+    /// file is only opened once its tab is shown.
+    fn restore_tabs(&mut self) {
+        let before = self.sh.store.tabs_before().clone();
+        let shown = before.files.get(before.shown).cloned();
+        let files = recent::existing(before.files, TABS_WAIT);
+        let mut tabs: Vec<Tab> = Vec::new();
+        for path in files {
+            if !tabs.iter().any(|t| t.is_for(&path)) {
+                let mut tab = Tab::new(&self.sh);
+                tab.put_off(&mut self.sh, path);
+                tabs.push(tab);
+            }
+        }
+        if tabs.is_empty() {
+            return;
+        }
+        let at = tabs
+            .iter()
+            .position(|t| shown.as_ref().is_some_and(|s| t.is_for(s)));
+        let first = &mut self.windows[0];
+        first.active = at.unwrap_or(0);
+        first.tabs = tabs;
+        first.reveal = true;
+        self.label_tabs();
+    }
+
+    /// Has the tabs that are open be remembered, to be there again at the
+    /// next start. A file whose first page is still to be drawn is left out,
+    /// but at the end (`all`): if it brings texpeek down, it is not to do so
+    /// at every start.
+    fn keep_tabs(&mut self, all: bool) {
+        let Some(kept) = &self.kept else { return };
+        let shown = self.windows[self.last_used()].shown().id;
+        let mut tabs: Vec<(u64, &PathBuf)> = Vec::new();
+        for win in self.windows.iter().filter(|w| !w.hidden) {
+            for tab in &win.tabs {
+                // One behind the others is not drawn, neither now nor at the
+                // next start.
+                let is_behind = tab.doc.is_some() && tab.id != win.shown().id;
+                if let Some(path) = &tab.path
+                    && (all || is_behind || tab.is_sound())
+                    && self.sh.settings.restore
+                {
+                    tabs.push((tab.id, path));
+                }
+            }
+        }
+        let shown = tabs.iter().position(|(id, _)| *id == shown).unwrap_or(0);
+        if kept.shown == shown && kept.files.iter().eq(tabs.iter().map(|(_, path)| *path)) {
+            return;
+        }
+        let files = tabs.into_iter().map(|(_, path)| path.clone()).collect();
+        let tabs = Tabs { files, shown };
+        self.sh.store.set_tabs(tabs.clone());
+        self.kept = Some(tabs);
     }
 
     /// The place of a window among the others.
@@ -826,6 +906,9 @@ impl Core {
         let win = &mut self.windows[w];
         let tab = &mut win.tabs[win.active];
         tab.enter(&self.sh);
+        if let Some(path) = tab.path.clone().filter(|_| tab.is_put_off()) {
+            tab.open(&mut self.sh, path);
+        }
         tab.shown_at = self.shown;
         win.reveal = true;
         win.wheel_was_before = true;
@@ -852,7 +935,17 @@ impl Core {
                 if let Some(title) = &row.title {
                     top::show_title(ui, chrome, title);
                 }
-                if let Some(choice) = top::show_menu(ui, chrome, row.menu) {
+                let (sh, win) = (&mut self.sh, &self.windows[w]);
+                let files = match win.menu {
+                    true => sh.recent.files(&sh.store, ui.ctx(), win.id),
+                    false => sh.recent.known(),
+                };
+                for path in files.iter().filter(|_| win.menu) {
+                    sh.cjk.ensure_for(ui.ctx(), &path.to_string_lossy());
+                }
+                let restores = sh.settings.restore;
+                let choice = top::show_menu(ui, chrome, row.menu, &files, restores);
+                if let Some(choice) = choice {
                     self.choose(w, choice);
                 }
                 let room = egui::UiBuilder::new().max_rect(row.tabs);
@@ -875,6 +968,11 @@ impl Core {
     /// Does what was chosen in the menu.
     fn choose(&mut self, w: usize, choice: top::Choice) {
         match choice {
+            top::Choice::Open(path) => self.sh.asked.push(Action::Open(vec![path])),
+            top::Choice::RestoreTabs(on) => {
+                self.sh.settings.restore = on;
+                self.sh.store.set(state::Setting::Restore(on));
+            }
             top::Choice::InverseSearch => {
                 // Finding VS Code can take a moment.
                 let editor = self.editor_without_setting(self.windows[w].shown().path.as_deref());
@@ -1059,6 +1157,11 @@ impl Core {
             self.sh.ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
+        if self.is_only(w) {
+            // These are the ones for the next start.
+            self.keep_tabs(true);
+            self.kept = None;
+        }
         self.turn_to(w);
         for mut tab in std::mem::take(&mut self.windows[w].tabs) {
             tab.without_window();
@@ -1226,6 +1329,8 @@ impl Core {
             Message::Activate => {
                 if !first {
                     self.focus(self.last_used());
+                } else if self.windows[0].shown().is_put_off() {
+                    self.entered(0);
                 }
             }
             Message::Open { pdf } => {
@@ -1709,6 +1814,7 @@ impl Core {
         if self.windows[w].closing {
             self.close_window(w);
         }
+        self.keep_tabs(false);
     }
 
     /// Has the windows be there that are up to window `host`, as part of its
@@ -1798,6 +1904,7 @@ impl Core {
 
     /// Notes where all documents were being read, at the end.
     fn finish(&mut self) {
+        self.keep_tabs(true);
         for win in &mut self.windows {
             for tab in &mut win.tabs {
                 tab.note_position(&mut self.sh, true);
@@ -1880,8 +1987,9 @@ impl App {
         more: Vec<PathBuf>,
         messages: Option<Inbox>,
         kept: (state::Store, state::Settings),
+        keeps_tabs: bool,
     ) -> App {
-        let core = Core::new(cc, start, more, messages, kept);
+        let core = Core::new(cc, start, more, messages, kept, keeps_tabs);
         App {
             core: Arc::new(Mutex::new(core)),
         }
@@ -2079,12 +2187,27 @@ mod tests {
         /// The request came at a time of its own.
         fn new_at(message: Message, came: Instant) -> Window {
             let ctx = egui::Context::default();
+            let store = (state::Store::in_memory(), state::Settings::default());
+            Window::of(ctx, |cc| {
+                Core::new(cc, (message.into(), came), Vec::new(), None, store, false)
+            })
+        }
+
+        /// One that keeps what is remembered in `dir`, and its tabs too.
+        fn kept_in(dir: &Path, message: Message) -> Window {
+            let start = (message.into(), Instant::now());
+            let store = state::Store::open_in(dir.to_owned());
+            Window::of(egui::Context::default(), |cc| {
+                Core::new(cc, start, Vec::new(), None, store, true)
+            })
+        }
+
+        fn of(ctx: egui::Context, core: impl FnOnce(&eframe::CreationContext) -> Core) -> Window {
             ctx.set_embed_viewports(false);
             egui::Context::set_immediate_viewport_renderer(draw_at_once);
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-            let store = (state::Store::in_memory(), state::Settings::default());
             Window {
-                app: Core::new(&cc, (message.into(), came), Vec::new(), None, store),
+                app: core(&cc),
                 ctx,
                 focused: false,
                 size: vec2(600.0, 500.0 + strip::STRIP),
@@ -2884,6 +3007,206 @@ mod tests {
         w.frame(vec![wheel(-100.0, Modifiers::NONE)]);
         w.wait(30);
         assert!(w.app.tabs[0].place().y > 0.0);
+    }
+
+    /// Whether the tabs of the first window are for these files, and which is
+    /// shown.
+    fn has_tabs(w: &Window, files: &[&PathBuf], shown: usize) -> bool {
+        has(&w.app, 0, files) && w.app.active == shown
+    }
+
+    /// The tabs are there again at the next start, each where it was, and
+    /// only the one shown is opened.
+    #[test]
+    fn the_tabs_come_back_at_the_next_start() {
+        let dir = folder("tabs-back", &["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+        let [a, b, c, d] = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(|f| dir.join(f));
+        let state = dir.join("state");
+        let is_open = |w: &Window| -> Vec<bool> {
+            let tabs = w.app.tabs.iter();
+            tabs.map(|t| t.doc.is_some() || t.loading.is_some())
+                .collect()
+        };
+        let mut w = Window::kept_in(&state, Message::Activate);
+        w.app.show_files(0, vec![a.clone(), b.clone(), c.clone()]);
+        w.until(|app| app.tabs.iter().all(|t| t.doc.is_some()));
+        w.key(Modifiers::CTRL, Key::Tab);
+        w.until(|app| app.active == 1 && !app.tabs[1].waits());
+        w.frame(vec![pointer(300.0, 300.0)]);
+        w.frame(vec![wheel(-120.0, Modifiers::NONE)]);
+        w.wait(40);
+        let place = w.tab().place();
+        assert!(place.y > 0.0);
+        // Ended without a word: what was noted meanwhile counts.
+        sleep(&mut w, 200);
+        w.app.sh.store.flush();
+        drop(w);
+
+        let mut w = Window::kept_in(&state, Message::Activate);
+        assert!(has_tabs(&w, &[&a, &b, &c], 1));
+        assert_eq!(is_open(&w), [false, true, false]);
+        w.until(|app| app.tabs[1].doc.is_some() && !app.tabs[1].waits());
+        assert_eq!(w.tab().place(), place);
+        assert_eq!(is_open(&w), [false, true, false]);
+        w.key(Modifiers::CTRL, Key::Tab);
+        w.until(|app| app.active == 2 && app.tabs[2].doc.is_some());
+        assert_eq!(is_open(&w), [false, true, true]);
+        w.app.finish();
+        drop(w);
+
+        // With a file, that one is in front, and the others are behind it.
+        let mut w = Window::kept_in(&state, Message::Open { pdf: d.clone() });
+        w.until(|app| app.active == 3 && app.tabs[3].doc.is_some());
+        assert!(has_tabs(&w, &[&a, &b, &c, &d], 3));
+        assert_eq!(is_open(&w), [false, false, false, true]);
+        w.app.finish();
+        drop(w);
+        // One of them has its tab already. A file that is gone has none.
+        std::fs::remove_file(&c).unwrap();
+        let mut w = Window::kept_in(&state, Message::Open { pdf: a.clone() });
+        w.until(|app| app.active == 0 && app.tabs[0].doc.is_some());
+        assert!(has_tabs(&w, &[&a, &b, &d], 0));
+
+        // Switched off, there are none.
+        w.app.choose(0, top::Choice::RestoreTabs(false));
+        w.wait(2);
+        w.app.finish();
+        drop(w);
+        let mut w = Window::kept_in(&state, Message::Activate);
+        assert!(w.tab().path.is_none() && w.app.tabs.len() == 1);
+        w.app.choose(0, top::Choice::RestoreTabs(true));
+        w.app.show_files(0, vec![b.clone()]);
+        w.until(|app| app.tabs[0].doc.is_some());
+        w.app.finish();
+        drop(w);
+        let w = Window::kept_in(&state, Message::Activate);
+        assert!(has_tabs(&w, &[&b], 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Those of all windows, but for the windows closed before the last one,
+    /// and none if the last tab was closed.
+    #[test]
+    fn the_tabs_of_all_windows_come_back() {
+        let dir = folder("windows-back", &["a.pdf", "b.pdf", "c.pdf"]);
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f));
+        let [state, later] = ["state", "later"].map(|f| dir.join(f));
+        let two = |state: &Path| {
+            let mut w = Window::kept_in(state, Message::Activate);
+            w.app.show_files(0, vec![a.clone(), b.clone(), c.clone()]);
+            w.until(|app| app.tabs.iter().all(|t| t.doc.is_some()));
+            w.until(|app| !app.tabs[app.active].waits());
+            let id = w.take_out(1);
+            w.until_all(|app| !app.windows[1].tabs[0].waits());
+            assert!(has(&w.app, 0, &[&a, &c]) && has(&w.app, 1, &[&b]));
+            (w, id)
+        };
+        let (mut w, _) = two(&state);
+        w.app.finish();
+        drop(w);
+        let w = Window::kept_in(&state, Message::Activate);
+        assert!(has_tabs(&w, &[&a, &c, &b], 2));
+        drop(w);
+
+        // The first window goes, then the other one.
+        let state = later;
+        let (mut w, id) = two(&state);
+        close(&mut w, ViewportId::ROOT);
+        w.until_all(|app| app.windows[0].hidden);
+        close(&mut w, id);
+        w.until_all(|app| app.windows.iter().all(|w| w.hidden));
+        w.app.finish();
+        drop(w);
+        let mut w = Window::kept_in(&state, Message::Activate);
+        assert!(has_tabs(&w, &[&b], 0));
+        w.until(|app| app.tabs[0].doc.is_some());
+        w.key(Modifiers::COMMAND, Key::W);
+        w.wait(2);
+        assert!(w.tab().path.is_none());
+        w.app.finish();
+        drop(w);
+        let w = Window::kept_in(&state, Message::Activate);
+        assert!(w.tab().path.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that is still to be drawn for the first time may end texpeek:
+    /// it is not to do so again at every start.
+    #[test]
+    fn a_file_is_not_opened_again_before_it_was_drawn() {
+        let dir = folder("not-again", &["a.pdf", "b.pdf"]);
+        let [a, b] = ["a.pdf", "b.pdf"].map(|f| dir.join(f));
+        let state = dir.join("state");
+        let mut w = Window::kept_in(&state, Message::Open { pdf: a.clone() });
+        w.until(|app| app.tabs[0].doc.is_some() && !app.tabs[0].waits());
+        w.wait(2);
+        w.app.show_files(0, vec![b.clone()]);
+        let kept = |w: &Window| w.app.kept.clone().unwrap().files;
+        while !w.app.tabs[1].is_sound() {
+            assert_eq!(kept(&w), std::slice::from_ref(&a));
+            w.frame(Vec::new());
+        }
+        assert_eq!(kept(&w), [a, b]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window with no document lists the files read last, and opens the
+    /// one that is clicked. So does the menu.
+    #[test]
+    fn the_files_read_last_are_listed() {
+        let dir = folder("read-last", &["a.pdf", "b.pdf", "c.pdf"]);
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f));
+        let state = dir.join("state");
+        let (store, _) = state::Store::open_in(state.clone());
+        let at = crate::layout::Anchor {
+            page: 0,
+            x_pt: 0.0,
+            y_pt: 0.0,
+        };
+        for (path, used) in [
+            (&a, 100),
+            (&b, 300),
+            (&c, 200),
+            (&dir.join("gone.pdf"), 400),
+        ] {
+            let position = state::Position { at, zoom: None };
+            store.remember(state::File::new(path.clone(), position, used));
+        }
+        store.flush();
+        drop(store);
+        let mut w = Window::kept_in(&state, Message::Activate);
+        w.until(|app| app.sh.recent.known().len() == 3);
+        assert_eq!(**w.app.sh.recent.known(), [b.clone(), c.clone(), a.clone()]);
+        w.wait(3);
+        let row = |w: &Window, i: usize| {
+            let response = w.ctx.read_response(egui::Id::unique(("recent", i)));
+            response.map(|r| r.rect.center())
+        };
+        // As many as there is room for.
+        assert!(row(&w, 2).is_some());
+        w.size.y = 330.0 + strip::STRIP;
+        w.wait(3);
+        assert!(row(&w, 1).is_none());
+        w.size.y = 500.0 + strip::STRIP;
+        w.wait(3);
+        let second = row(&w, 1).unwrap();
+        click_at(&mut w, second);
+        w.until(shows(&c));
+
+        // It is the first one now.
+        w.until(|app| app.sh.store.recent(1) == [c.clone()]);
+        w.frame(vec![pointer(MENU / 2.0, 16.0)]);
+        w.click(MENU / 2.0, egui::PointerButton::Primary);
+        w.until(|app| app.sh.recent.known().first() == Some(&c));
+        // The files are beside the first row of the menu, this one the last.
+        let first = pos2(MENU + 4.0, strip::STRIP + 19.0);
+        for x in (0..=180).step_by(20) {
+            w.frame(vec![pointer(first.x + x as f32, first.y)]);
+            w.wait(2);
+        }
+        click_at(&mut w, first + vec2(180.0, 60.0));
+        w.until(shows(&a));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Opens the card of the link called `name` on the first page of
@@ -3775,8 +4098,8 @@ mod tests {
         let mut w = opened("sample.pdf");
         let row = Row::new(egui::Rect::from_min_size(egui::Pos2::ZERO, w.size), false);
         press_at(&mut w, row.menu.center());
-        // Settings is the first of its rows, and the command the only one there.
-        let first = row.menu.left_bottom() + vec2(40.0, 24.0);
+        // Settings is the second of its rows, and the command the first there.
+        let first = row.menu.left_bottom() + vec2(40.0, 54.0);
         w.frame(vec![pointer(first.x, first.y)]);
         w.wait(5);
         let beside = first + vec2(180.0, 0.0);
@@ -3788,7 +4111,7 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&w.ctx));
         w.key(Modifiers::NONE, Key::Escape);
         w.wait(3);
-        // Help is the second, with the keys in its third row.
+        // Help is the next, with the keys in its third row.
         press_at(&mut w, row.menu.center());
         let second = first + vec2(0.0, 30.0);
         for x in (0..=180).step_by(20) {

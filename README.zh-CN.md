@@ -46,6 +46,8 @@
 - 文件同名时，标题前加上所在的文件夹。
 - 标签的右键菜单：打开所在文件夹、复制路径、关闭、关闭其他。
 - 程序已经运行时，再打开的文件会加到现有窗口。命令行参数 `--new-window` 单独打开一个窗口。
+- 启动时恢复上次关闭时的标签，切换到某个标签时才打开对应的文件。在最后一个窗口之前关掉的窗口、用 `--new-window` 打开的窗口不恢复。可以在 ☰ → Settings → Restore tabs at start 里关闭这项功能。
+- 最近打开的文件列在 ☰ → Recent files 和没有打开文件的窗口里，已删除的文件不列出。
 
 <p align="center"><img src="docs/media/new-window.gif" alt="把一个标签拖出标签栏，变成新窗口" width="830"></p>
 <p align="center"><img src="docs/media/tabs.gif" alt="三个同名文件的标签：切换、调整顺序、右键菜单" width="600"></p>
@@ -75,7 +77,7 @@
 
 - 缩放范围 10% 到 1600%，只渲染可见区域。
 - 滚轮转动越快，每格滚动的距离越大。
-- 保存最近 200 个文件的阅读位置和缩放。记录在 `%LOCALAPPDATA%\texpeek\state.txt`（Linux 上是 `~/.local/state/texpeek/state.txt`），删除这个文件即清空记录。
+- 保存最近 200 个文件的阅读位置和缩放，以及打开的标签。记录在 `%LOCALAPPDATA%\texpeek\state.txt`（Linux 上是 `~/.local/state/texpeek/state.txt`），删除这个文件即清空记录。
 - 界面跟随系统的浅色或深色，语言为英文。
 - 程序不访问网络。
 

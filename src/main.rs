@@ -27,6 +27,7 @@ mod outline;
 mod output;
 mod paper;
 mod platform;
+mod recent;
 mod refer;
 mod render;
 mod state;
@@ -281,6 +282,10 @@ fn main() {
     // Only the texpeek that shows the window reads and writes what is
     // remembered between runs.
     let store = state::Store::open();
+    // The tabs of a texpeek beside others are its own affair. And any
+    // program of the user can write that file: one that runs as an
+    // administrator does not open what it says.
+    let keeps_tabs = inbox.is_some() && !platform::elevated();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("texpeek")
@@ -301,6 +306,7 @@ fn main() {
                 more,
                 inbox,
                 store,
+                keeps_tabs,
             )))
         }),
     );

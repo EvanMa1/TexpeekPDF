@@ -46,6 +46,8 @@ Numbers of figures, tables, theorems and sections, and citations by author and y
 - If files have the same name, the folder is shown in front of the title.
 - Context menu of a tab: open containing folder, copy path, close, close others.
 - If the program is already running, further files open in the existing window. The command line option `--new-window` opens a separate one.
+- At start, the tabs that were open when the program was last closed are restored. A file is opened when its tab is shown. Windows closed before the last one, and windows opened with `--new-window`, are not restored. To switch this off, use ☰ → Settings → Restore tabs at start.
+- The files opened last are listed under ☰ → Recent files and in a window without a file. Deleted files are left out.
 
 <p align="center"><img src="docs/media/new-window.gif" alt="A tab dragged out of the tab bar becomes a new window" width="830"></p>
 <p align="center"><img src="docs/media/tabs.gif" alt="Tabs of three files with the same name: switching, reordering, context menu" width="600"></p>
@@ -75,7 +77,7 @@ White, green, sepia, night (`Ctrl+I`) and a custom color (R, G, B). The color ap
 
 - Zoom from 10% to 1600%. Only the visible area is rendered.
 - The faster the mouse wheel turns, the further each notch scrolls.
-- The position and zoom of the last 200 files are saved in `%LOCALAPPDATA%\texpeek\state.txt` (`~/.local/state/texpeek/state.txt` on Linux). Delete this file to clear them.
+- The position and zoom of the last 200 files, and the open tabs, are saved in `%LOCALAPPDATA%\texpeek\state.txt` (`~/.local/state/texpeek/state.txt` on Linux). Delete this file to clear them.
 - The interface is in English and follows the light or dark mode of the system.
 - The program does not access the network.
 

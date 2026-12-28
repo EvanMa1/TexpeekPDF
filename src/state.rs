@@ -1,5 +1,5 @@
 //! What texpeek remembers between runs: where each document was being read,
-//! and the view settings.
+//! the tabs that were open, and the view settings.
 //!
 //! It is kept in one small text file, `state.txt`, in the user's local
 //! application data folder. A thread of its own writes it, a moment after
@@ -15,6 +15,8 @@
 //! day-color     white
 //! custom-color  216  216  208
 //! inverse-search  <command, if one is set>
+//! restore-tabs  1
+//! tab           <1 for the one shown, or else 0> <path>
 //! file          <used> <page> <x> <y> <zoom or fit> <path>
 //! ```
 //!
@@ -41,6 +43,8 @@ use crate::paper::{self, Paper};
 
 /// How many documents are remembered, the most recently read ones.
 const MAX_FILES: usize = 200;
+/// How many tabs are.
+const MAX_TABS: usize = 100;
 /// How many lines a later version wrote are kept.
 const MAX_OTHER_LINES: usize = 200;
 /// How long after a setting changed the file is written: one that is
@@ -78,6 +82,8 @@ pub struct Settings {
     /// The command for inverse search set in the window, which counts for
     /// more than that of the command line.
     pub inverse: Option<String>,
+    /// The tabs that were open are there again at the next start.
+    pub restore: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +95,7 @@ impl Default for Settings {
             outline: false,
             outline_width: 240.0,
             inverse: None,
+            restore: true,
         }
     }
 }
@@ -103,6 +110,7 @@ pub enum Setting {
     Outline(bool),
     OutlineWidth(f32),
     Inverse(Option<String>),
+    Restore(bool),
 }
 
 impl Settings {
@@ -114,6 +122,7 @@ impl Settings {
             Setting::Outline(on) => self.outline = on,
             Setting::OutlineWidth(w) => self.outline_width = w.clamp(80.0, 2000.0),
             Setting::Inverse(command) => self.inverse = command.as_deref().and_then(one_line),
+            Setting::Restore(on) => self.restore = on,
         }
     }
 }
@@ -178,9 +187,18 @@ impl File {
     }
 }
 
+/// The files that are open in tabs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tabs {
+    pub files: Vec<PathBuf>,
+    /// The place of the one shown among them.
+    pub shown: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub settings: Settings,
+    pub tabs: Tabs,
     /// By [`key`] of their path.
     pub files: HashMap<String, File>,
     /// Lines this version does not understand, kept as they are.
@@ -297,6 +315,18 @@ impl State {
                     }
                 }
                 "inverse-search" => s.inverse = one_line(value),
+                "restore-tabs" => s.restore = value != "0",
+                "tab" => {
+                    let path = fields.last().map(PathBuf::from);
+                    let path = path.filter(|p| fields.len() > 2 && p.is_absolute());
+                    let tabs = &mut state.tabs;
+                    if let Some(path) = path.filter(|_| tabs.files.len() < MAX_TABS) {
+                        if value == "1" {
+                            tabs.shown = tabs.files.len();
+                        }
+                        tabs.files.push(path);
+                    }
+                }
                 // A line that does not parse is dropped.
                 "file" => {
                     if let Some(f) = parse_file(&fields) {
@@ -328,6 +358,13 @@ impl State {
         );
         if let Some(command) = &s.inverse {
             text.push_str(&format!("inverse-search\t{command}\n"));
+        }
+        text.push_str(&format!("restore-tabs\t{}\n", u8::from(s.restore)));
+        for (i, path) in self.tabs.files.iter().take(MAX_TABS).enumerate() {
+            if let Some(path) = storable(path) {
+                let shown = u8::from(i == self.tabs.shown);
+                text.push_str(&format!("tab\t{shown}\t{path}\n"));
+            }
         }
         let mut files: Vec<&File> = self.files.values().collect();
         files.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.path.cmp(&b.path)));
@@ -519,6 +556,7 @@ fn lock(path: &Path) -> io::Result<std::fs::File> {
 enum Msg {
     File(File),
     Setting(Setting),
+    Tabs(Tabs),
     /// Write now if anything changed, then answer.
     Flush(Sender<()>),
 }
@@ -545,6 +583,8 @@ type ReadsDone = Arc<(Mutex<Reads>, Condvar)>;
 pub struct Store {
     tx: Option<Sender<Msg>>,
     known: Known,
+    /// The tabs that were open when it was read.
+    tabs: Tabs,
     /// The thread that reads the file again, and how far it got.
     reader: Option<Sender<()>>,
     reads: ReadsDone,
@@ -565,12 +605,13 @@ impl Store {
         Store {
             tx: None,
             known: Known::default(),
+            tabs: Tabs::default(),
             reader: None,
             reads: ReadsDone::default(),
         }
     }
 
-    fn open_in(dir: PathBuf) -> (Store, Settings) {
+    pub fn open_in(dir: PathBuf) -> (Store, Settings) {
         let path = dir.join(FILE_NAME);
         let state = match read(&path) {
             Contents::Parsed(state) => state,
@@ -593,6 +634,7 @@ impl Store {
         let store = Store {
             tx,
             known,
+            tabs: state.tabs,
             reader,
             reads,
         };
@@ -618,6 +660,23 @@ impl Store {
         known.insert(k, file.clone());
         drop(known);
         self.send(Msg::File(file));
+    }
+
+    /// The `n` files that were read last, the last one first.
+    pub fn recent(&self, n: usize) -> Vec<PathBuf> {
+        let known = lock_known(&self.known);
+        let mut files: Vec<(u64, &Path)> = known.values().map(|f| (f.used, &*f.path)).collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        files.iter().take(n).map(|f| f.1.to_owned()).collect()
+    }
+
+    /// The tabs that were open when texpeek was last closed.
+    pub fn tabs_before(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    pub fn set_tabs(&self, tabs: Tabs) {
+        self.send(Msg::Tabs(tabs));
     }
 
     pub fn set(&self, change: Setting) {
@@ -674,6 +733,7 @@ struct Writer {
     /// Records not written yet, by key.
     files: HashMap<String, File>,
     settings: Vec<Setting>,
+    tabs: Option<Tabs>,
     /// Whether the file is a later version's, not to be written.
     later: bool,
 }
@@ -686,6 +746,7 @@ impl Writer {
             known,
             files: HashMap::new(),
             settings: Vec::new(),
+            tabs: None,
             later: false,
         }
     }
@@ -708,7 +769,7 @@ impl Writer {
             };
             let mut ack = None;
             match msg {
-                Ok(Msg::File(_) | Msg::Setting(_)) if self.later => continue,
+                Ok(Msg::File(_) | Msg::Setting(_) | Msg::Tabs(_)) if self.later => continue,
                 Ok(Msg::File(f)) => {
                     self.files.insert(key(&f.path), f);
                     due = sooner(due, retrying, POSITION_DELAY);
@@ -717,6 +778,11 @@ impl Writer {
                 Ok(Msg::Setting(s)) => {
                     self.settings.push(s);
                     due = sooner(due, retrying, SETTING_DELAY);
+                    continue;
+                }
+                Ok(Msg::Tabs(tabs)) => {
+                    self.tabs = Some(tabs);
+                    due = sooner(due, retrying, POSITION_DELAY);
                     continue;
                 }
                 Ok(Msg::Flush(a)) => ack = Some(a),
@@ -735,6 +801,7 @@ impl Writer {
                         self.later = true;
                         self.files.clear();
                         self.settings.clear();
+                        self.tabs = None;
                         None
                     }
                 };
@@ -779,6 +846,7 @@ impl Writer {
             write(&path, &state)?;
             self.files.clear();
             self.settings.clear();
+            self.tabs = None;
             learn(&self.known, &state);
             Ok(Saved::Done)
         })();
@@ -810,6 +878,9 @@ impl Writer {
         }
         for s in &self.settings {
             state.settings.apply(s.clone());
+        }
+        if let Some(tabs) = &self.tabs {
+            state.tabs.clone_from(tabs);
         }
     }
 }
@@ -923,6 +994,11 @@ mod tests {
                 outline: true,
                 outline_width: 312.5,
                 inverse: Some(r#""C:\My Editor\e.exe" "%f" -line %l"#.to_owned()),
+                restore: false,
+            },
+            tabs: Tabs {
+                files: vec![abs("b c.pdf"), abs("a.pdf")],
+                shown: 1,
             },
             ..State::default()
         };
@@ -944,12 +1020,14 @@ mod tests {
         let text = format!(
             "{MAGIC}\t1\nfile\t1\t2\t3\t4\tfit\trelative.pdf\nfile\tx\t2\t3\t4\tfit\t{p}\n\
              file\t1\t2\tNaN\t4\tfit\t{p}\nfile\t1\t2\n\noutline-width\tinf\n\
-             dark-pages\t1\nfile\t5\t2\t3\t4\t1e9\t{p}\n"
+             dark-pages\t1\nfile\t5\t2\t3\t4\t1e9\t{p}\n\
+             tab\t1\trelative.pdf\ntab\t{p}\ntab\ntab\t0\tnew\t{p}\n"
         );
         let s = parsed(&text);
         assert_eq!(s.settings.paper, Paper::Night);
         assert_eq!(s.settings.outline_width, Settings::default().outline_width);
         assert_eq!(s.files.len(), 1);
+        assert_eq!((&s.tabs.files[..], s.tabs.shown), (&[abs("a.pdf")][..], 0));
         let f = s.get(&abs("a.pdf")).unwrap();
         assert_eq!(f.used, 5);
         assert_eq!(f.position.zoom, Some(layout::MAX_ZOOM));
@@ -1146,6 +1224,39 @@ mod tests {
         names.sort();
         assert_eq!(names, [LOCK_NAME, FILE_NAME]);
         drop((store, other));
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// The tabs are those of the last texpeek that has some to remember: one
+    /// that only notes a position leaves them as they are.
+    #[test]
+    fn tabs_are_remembered() {
+        let dir = temp_dir("tabs");
+        let (store, settings) = Store::open_in(dir.clone());
+        assert!(settings.restore);
+        assert_eq!(store.tabs_before(), &Tabs::default());
+        let tabs = Tabs {
+            files: vec![abs("b.pdf"), abs("论文 1.pdf"), abs("a.pdf")],
+            shown: 1,
+        };
+        store.set_tabs(tabs.clone());
+        store.remember(file("a.pdf", 1, 100));
+        store.remember(file("b.pdf", 1, 300));
+        store.remember(file("c.pdf", 1, 200));
+        store.flush();
+        let (other, _) = Store::open_in(dir.clone());
+        assert_eq!(other.tabs_before(), &tabs);
+        assert_eq!(other.recent(2), [abs("b.pdf"), abs("c.pdf")]);
+        other.set(Setting::Restore(false));
+        other.flush();
+        let (third, settings) = Store::open_in(dir.clone());
+        assert_eq!(third.tabs_before(), &tabs);
+        assert!(!settings.restore);
+        third.set_tabs(Tabs::default());
+        third.flush();
+        let (last, _) = Store::open_in(dir.clone());
+        assert_eq!(last.tabs_before(), &Tabs::default());
+        drop((store, other, third, last));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
