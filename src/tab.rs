@@ -18,6 +18,7 @@ use crate::editor::Editor;
 use crate::find::{self, Found};
 use crate::home::Home;
 use crate::layout::{self, Layout, PageSize};
+use crate::mention::{self, Mention};
 use crate::outline;
 use crate::paper::Look;
 use crate::platform;
@@ -247,10 +248,18 @@ impl History {
 /// A link of the document shown: the page it is on and its number there.
 type LinkId = (usize, usize);
 
-/// The link the pointer rests on, and since when it does with the pages
-/// scrolled to where they are.
+/// What there is a card for, of the document shown.
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    Link(LinkId),
+    /// A number in the text of a page that is that of something else.
+    Mention(usize, Mention),
+}
+
+/// What the pointer rests on, and since when it does with the pages scrolled
+/// to where they are.
 struct Hover {
-    link: LinkId,
+    on: Source,
     scroll: Vec2,
     since: Instant,
 }
@@ -401,8 +410,8 @@ pub struct Tab {
     history: History,
     hover: Option<Hover>,
     preview: Option<preview::Preview>,
-    /// The link whose card was closed while the pointer was on it.
-    quiet: Option<LinkId>,
+    /// What the pointer was on when its card was closed.
+    quiet: Option<Source>,
     /// Whether the pointer was on a card in the last frame.
     was_on_card: bool,
     /// What the last click was on.
@@ -663,6 +672,12 @@ impl Tab {
         self.preview.as_ref().and_then(preview::Preview::rect)
     }
 
+    /// The page in it.
+    #[cfg(test)]
+    pub fn card_page(&self) -> Option<usize> {
+        self.preview.as_ref().and_then(preview::Preview::page)
+    }
+
     /// How far the page in it is scrolled.
     #[cfg(test)]
     pub fn card_offset(&self) -> Option<Vec2> {
@@ -692,6 +707,16 @@ impl Tab {
     pub fn words_at(&self, page: usize, words: &str) -> Option<Vec2> {
         let found = text::find(&self.pages.get(&page)?.lines, words, 1);
         let at = found.first()?.first()?.center();
+        let lay = self.layout.as_ref()?;
+        let corner = vec2(lay.pages[page].x, lay.pages[page].y) - self.scroll;
+        Some(corner + at.to_vec2() * lay.zoom)
+    }
+
+    /// Where the last letter of them is.
+    #[cfg(test)]
+    pub fn end_of_words(&self, page: usize, words: &str) -> Option<Vec2> {
+        let found = text::find(&self.pages.get(&page)?.lines, words, 1);
+        let at = found.first()?.last()?.right_center() - vec2(2.0, 0.0);
         let lay = self.layout.as_ref()?;
         let corner = vec2(lay.pages[page].x, lay.pages[page].y) - self.scroll;
         Some(corner + at.to_vec2() * lay.zoom)
@@ -1228,9 +1253,9 @@ impl Tab {
                         self.make_steps();
                     }
                 }
-                Reply::Refer { id, found } => {
+                Reply::Refer { id, to, found } => {
                     if let Some(p) = self.preview.as_mut().filter(|p| p.id == id) {
-                        p.found(found);
+                        p.found(to, found);
                     }
                 }
             }
@@ -2444,11 +2469,15 @@ impl Tab {
             held.marks.is_some() && self.highlight.as_ref().is_some_and(newer)
         };
         let is_newer = held.as_ref().is_some_and(is_newer);
-        let pointed_at = self.preview.as_ref().map(|p| p.link);
-        let pointed_at = pointed_at.or(self.hover.as_ref().map(|h| h.link));
-        let pointed_at = pointed_at.and_then(|(page, i)| {
-            let link = self.links.get(&page)?.get(i)?;
-            Some((page, link.rect))
+        let previewed = self.preview.as_ref();
+        let pointed_at = previewed.map(|p| &p.source);
+        let pointed_at = pointed_at.or(self.hover.as_ref().map(|h| &h.on));
+        let pointed_at = pointed_at.and_then(|source| match source {
+            Source::Link((page, i)) => Some((*page, self.links.get(page)?.get(*i)?.rect)),
+            // It is only known to be one once there is a card for it.
+            Source::Mention(page, m) => previewed
+                .is_some_and(|p| p.is_shown())
+                .then_some((*page, m.rect)),
         });
         let marks = Marks {
             highlight,
@@ -2605,6 +2634,16 @@ impl Tab {
             self.pages.retain(|p, _| keep(p));
             self.pages_asked.retain(keep);
         }
+    }
+
+    /// The number at a place of a page that is that of something else, where
+    /// there is no link for it.
+    fn mention_at(&self, page: usize, at: Pos2) -> Option<Mention> {
+        let links = self.links.get(&page)?;
+        let found = mention::at(self.pages.get(&page)?, at)?;
+        // The link can be on the number, and not on the brackets around it.
+        let is_linked = links.iter().any(|l| l.rect.intersects(found.rect));
+        (!is_linked).then_some(found)
     }
 
     /// What the pointer does on the pages: follows links, selects text,
@@ -2812,7 +2851,14 @@ impl Tab {
 
         let busy =
             self.selecting || ctx.input(|i| i.pointer.any_down()) || response.context_menu_opened();
-        self.preview(sh, chrome, lay, link, busy, origin, view)
+        let source = match (link, under) {
+            (Some(link), _) => Some(Source::Link(link)),
+            (None, Some((page, pt, true))) if text => {
+                self.mention_at(page, pt).map(|m| Source::Mention(page, m))
+            }
+            _ => None,
+        };
+        self.preview(sh, chrome, lay, source, busy, origin, view)
     }
 }
 

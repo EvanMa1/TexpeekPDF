@@ -186,6 +186,53 @@ pub fn find(page: &Scene, x: Option<f32>, y: Option<f32>, name: &str, text: &str
     })
 }
 
+/// The numbers of the equations on a page as they are written, each with its
+/// box and whether it is at the right edge: those at the edge of a column with
+/// nothing but an equation beside them. What is drawn on the page does not
+/// matter.
+pub fn equation_numbers(page: &Scene) -> Vec<(String, Rect, bool)> {
+    let lines: Vec<Line> = page.lines.iter().map(level_off).collect();
+    let mut views: Vec<View> = Vec::new();
+    let mut found: Vec<(String, Rect, bool)> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let shown = || l.glyphs.iter().filter(|g| !g.c.is_whitespace());
+        let round = |c: char| "()（）".contains(c);
+        let ends = [shown().next_back(), shown().next()];
+        for end in ends.into_iter().flatten().filter(|g| round(g.c)) {
+            if !l.is_level() || l.mono {
+                continue;
+            }
+            let x = end.rect.center().x;
+            let view = match views.iter().position(|v| (v.left..=v.right).contains(&x)) {
+                Some(view) => view,
+                None => {
+                    views.push(View::new(page, &lines, Some(x), false));
+                    views.len() - 1
+                }
+            };
+            let view = &views[view];
+            let Some(number) = view.number_in(l).filter(|_| !view.is_body[i]) else {
+                continue;
+            };
+            let inside = shown().filter(|g| number.contains(g.rect.center()));
+            let label: String = inside.map(|g| g.c).filter(|&c| !round(c)).collect();
+            let has_digit = label.contains(|c: char| c.is_ascii_digit());
+            if has_digit && !found.iter().any(|f| f.1 == number) {
+                let at_right = number.center().x > (view.left + view.right) / 2.0;
+                found.push((label, number, at_right));
+            }
+            break;
+        }
+    }
+    found
+}
+
+/// Whether a line consists of words, more than of symbols.
+pub fn is_wordy(l: &Line) -> bool {
+    let (words, shown) = count_words(l);
+    2 * words > shown
+}
+
 /// Where what is shown above or below something can end, without cutting a
 /// row of text in half: from where to where, as distances from it. From the
 /// far side of the next row on, if that is near.
@@ -1050,6 +1097,13 @@ impl<'a> View<'a> {
             let indent = r.rect().left() - left;
             (3.0..45.0).contains(&indent) && !label(r)
         });
+        // How far apart the lines are, which can be set wide.
+        let steps = rows.windows(2).take(12);
+        let steps = steps.map(|p| p[1].rect().top() - p[0].rect().top());
+        let step = steps
+            .filter(|s| *s > 0.5 * self.size)
+            .fold(f32::MAX, f32::min);
+        let most = |size: f32| (1.7 * size).max((1.25 * step).min(2.6 * size));
         for pair in rows.windows(2) {
             let (before, row) = (pair[0].rect(), pair[1].rect());
             // The next entry begins at the left edge, or with a label.
@@ -1060,7 +1114,7 @@ impl<'a> View<'a> {
             } else {
                 pair[0].0.iter().any(|(_, l)| l.ends_block)
             };
-            if begins || row.top() - before.top() > 1.7 * pair[0].size() {
+            if begins || row.top() - before.top() > most(pair[0].size()) {
                 break;
             }
             whole = whole.union(row);

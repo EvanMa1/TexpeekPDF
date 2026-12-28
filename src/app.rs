@@ -2908,6 +2908,74 @@ mod tests {
         }
     }
 
+    /// Where there are no links, a number that is that of an entry of the
+    /// references or of an equation has a card, and nothing else has.
+    #[test]
+    fn numbers_without_links_have_a_card() {
+        let dir = folder("mentions", &["other.pdf"]);
+        let pdf = dir.join("nolinks.pdf");
+        std::fs::copy(fixture("nolinks.pdf"), &pdf).unwrap();
+        let mut w = Window::new(Message::Open { pdf: pdf.clone() });
+        w.until(shows(&pdf));
+        w.until(|app| app.tabs[0].knows_page(0) && !app.tabs[0].waits());
+        let rest = |w: &mut Window, words: &str| {
+            let at = w.on_pages(w.tab().end_of_words(0, words).expect(words));
+            w.frame(vec![pointer(at.x, at.y)]);
+            at
+        };
+        let sleep = |w: &mut Window, ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            w.until(|_| Instant::now() > end);
+        };
+        for (words, page) in [
+            ("over dogs [1]", 1),
+            ("measured before [2, 3", 1),
+            ("derivative of (1)", 0),
+            ("Substituting (4)", 0),
+        ] {
+            let at = rest(&mut w, words);
+            assert!(w.tab().card_shown().is_none(), "not at once: {words}");
+            w.until(|app| app.tabs[0].card_shown().is_some());
+            assert_eq!(w.tab().card_page(), Some(page), "{words}");
+            assert!(!w.tab().card_shown().unwrap().contains(at), "{words}");
+            // The pointer goes into it.
+            w.wait(3);
+            let inside = w.tab().card_shown().unwrap().center();
+            w.frame(vec![pointer(inside.x, inside.y)]);
+            sleep(&mut w, 500);
+            assert!(w.tab().card_shown().is_some(), "{words}");
+            // And it stays closed.
+            rest(&mut w, words);
+            w.key(Modifiers::NONE, Key::Escape);
+            sleep(&mut w, 400);
+            assert!(w.tab().card_shown().is_none(), "{words}");
+        }
+        for words in ["the interval [1", "parts: (1)", "Fig. (3)", "equation (9)"] {
+            rest(&mut w, words);
+            sleep(&mut w, 400);
+            assert!(w.tab().card_shown().is_none(), "{words}");
+        }
+        // A double click selects it, and a click does not go anywhere.
+        let at = rest(&mut w, "over dogs [1]");
+        w.clicks(at, 1, 0);
+        w.wait(90);
+        assert_eq!(w.tab().place().y, 0.0);
+        w.clicks(at, 2, 100);
+        w.until(|app| app.tabs[0].has_selection());
+
+        // The file is made anew, and says the same elsewhere.
+        w.frame(vec![pointer(3.0, 490.0)]);
+        let first = w.tab().docs().next();
+        let bytes = std::fs::read(fixture("nolinks.pdf")).unwrap();
+        std::fs::write(&pdf, [&bytes[..], b"\n"].concat()).unwrap();
+        w.until(|app| app.tabs[0].docs().next() != first);
+        w.until(|app| app.tabs[0].knows_page(0) && !app.tabs[0].waits());
+        rest(&mut w, "over dogs [1]");
+        w.until(|app| app.tabs[0].card_shown().is_some());
+        assert_eq!(w.tab().card_page(), Some(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Up to its very edge, the card is what the pointer is on.
     #[test]
     fn the_pages_below_a_card_get_nothing() {

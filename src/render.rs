@@ -25,6 +25,7 @@ use mupdf::{
 
 use crate::home::Home;
 use crate::layout::PageSize;
+use crate::mention::{self, Index, Marks, Mention, Place};
 use crate::outline;
 use crate::paper::LIGHT_INK;
 use crate::refer;
@@ -490,6 +491,43 @@ impl Renderer {
         refer::find(&scene, to.x, to.y, name, text)
     }
 
+    /// What is on a page that can be mentioned elsewhere.
+    pub fn marks(&self, page: u32) -> Marks {
+        let bounds = self.bounds.get(page as usize);
+        let (Some(b), Ok(content)) = (bounds, self.content(page)) else {
+            return Marks::default();
+        };
+        Marks::of(&refer::Scene {
+            size: egui::vec2(b.x1 - b.x0, b.y1 - b.y0),
+            lines: &content.lines,
+            drawn: &[],
+        })
+    }
+
+    /// What is at the place of something mentioned in the text: None if it is
+    /// not what it was taken for.
+    pub fn mentioned(
+        &self,
+        place: Place,
+        mention: &Mention,
+    ) -> Option<(outline::Target, refer::Found)> {
+        let number = place.number;
+        // Where LaTeX would put the place, and what it would call it.
+        let (at, name) = match mention.kind {
+            mention::Kind::Entry => (number.left_top(), "cite."),
+            mention::Kind::Equation => (number.center_top() - egui::vec2(0.0, 0.5), "equation."),
+        };
+        let to = outline::Target {
+            page: place.page,
+            x: Some(at.x),
+            y: Some(at.y),
+        };
+        let found = self.refer(to, &format!("{name}{}", mention.label), &mention.label)?;
+        // There is more to an equation than its number.
+        let is_whole = found.whole.width() > 1.5 * number.width();
+        (found.mark.is_some() && is_whole).then_some((to, found))
+    }
+
     /// The links on a page. They are there at once, while its text and its
     /// picture can take seconds.
     pub fn links(&self, page: u32) -> Vec<Link> {
@@ -659,6 +697,14 @@ pub enum Request {
         name: String,
         text: String,
     },
+    /// What a number in the text on page `page` of document `doc` is that of.
+    /// To answer this, all pages are looked through once.
+    Mention {
+        doc: u64,
+        id: u64,
+        page: usize,
+        mention: Mention,
+    },
     /// The file thread read a file.
     Loaded(Loaded),
     /// Nobody is there any more to show the document to: end.
@@ -716,10 +762,12 @@ pub enum Reply {
     SearchDone {
         id: u64,
     },
-    /// The answer to the request `id` of what a link refers to: None if
-    /// there is nothing in particular at the place.
+    /// The answer to the request `id` of what a link or a number in the text
+    /// refers to: the place, None if it is not certain where a number leads,
+    /// and what is there, None if that is nothing in particular.
     Refer {
         id: u64,
+        to: Option<outline::Target>,
         found: Option<refer::Found>,
     },
 }
@@ -798,6 +846,14 @@ struct WorkerState {
     /// The link asked about last: the number of the request, where it leads
     /// to, the name of the place and the words of the link.
     refer: Option<(u64, outline::Target, String, String)>,
+    /// The number asked about last: the request, the page it is on, and what
+    /// it says.
+    mention: Option<(u64, usize, Mention)>,
+    /// What the pages have that can be mentioned, as far as they have been
+    /// looked through, and all of it once that is done. Empty until the first
+    /// number is asked about.
+    marks: Vec<Marks>,
+    index: Option<Index>,
     /// The pages whose text is asked for, the last one first:
     /// where the reader is now, not what was scrolled past.
     contents: Vec<u32>,
@@ -815,6 +871,26 @@ struct SearchJob {
 }
 
 impl WorkerState {
+    /// Whether the pages are being looked through for what can be mentioned.
+    fn is_indexing(&self) -> bool {
+        !self.marks.is_empty() && self.index.is_none()
+    }
+
+    /// Looks through the next page for what can be mentioned.
+    fn look_through_a_page(&mut self) {
+        let Some((_, renderer)) = self.current.as_ref().filter(|_| self.index.is_none()) else {
+            return;
+        };
+        let count = renderer.bounds.len();
+        if self.marks.len() < count {
+            // A page that cannot be read has nothing on it.
+            self.marks.push(renderer.marks(self.marks.len() as u32));
+        }
+        if self.marks.len() >= count {
+            self.index = Some(Index::new(&std::mem::take(&mut self.marks)));
+        }
+    }
+
     /// Makes `renderer`, opened from `bytes`, the current document, forgets
     /// the old one's work and has the file thread watch the new one's file.
     fn switch_to(
@@ -829,6 +905,9 @@ impl WorkerState {
         self.unconfirmed.clear();
         self.failed.clear();
         self.refer = None;
+        self.mention = None;
+        self.marks.clear();
+        self.index = None;
         self.contents.clear();
         self.search = None;
         self.current = Some((doc, renderer));
@@ -859,6 +938,9 @@ fn worker_main(
         ids,
         pending: None,
         refer: None,
+        mention: None,
+        marks: Vec::new(),
+        index: None,
         contents: Vec::new(),
         search: None,
     };
@@ -866,6 +948,8 @@ fn worker_main(
         // Block only when there is nothing to render or to look for.
         let idle = st.queue.is_empty()
             && st.refer.is_none()
+            && st.mention.is_none()
+            && !st.is_indexing()
             && st.contents.is_empty()
             && st.search.is_none();
         if idle {
@@ -887,18 +971,35 @@ fn worker_main(
         // is waiting.
         if let (Some((id, to, name, text)), Some((_, renderer))) = (st.refer.take(), &st.current) {
             let found = renderer.refer(to, &name, &text);
-            if tx.send(Reply::Refer { id, found }).is_err() {
+            let to = Some(to);
+            if tx.send(Reply::Refer { id, to, found }).is_err() {
                 return;
             }
             home.wake();
             // The reader may have gone on since.
             continue;
         }
+        if st.mention.is_some() {
+            // A page at a time, and a tile after each.
+            st.look_through_a_page();
+            if st.index.is_some() {
+                if !answer_mention(&mut st, &tx) {
+                    return;
+                }
+                home.wake();
+                continue;
+            }
+        }
         let Some(key) = st.queue.pop_front() else {
             let sent = if !st.contents.is_empty() {
                 send_content(&mut st, &tx)
-            } else {
+            } else if st.search.is_some() {
                 search_a_page(&mut st, &tx)
+            } else {
+                // Begun for a number that the pointer has left since: it is
+                // likely to rest on another one.
+                st.look_through_a_page();
+                continue;
             };
             if !sent {
                 return;
@@ -938,6 +1039,20 @@ fn worker_main(
             }
         }
     }
+}
+
+/// Answers what the number asked about refers to, all pages being looked
+/// through. Returns false if the GUI is gone.
+fn answer_mention(st: &mut WorkerState, tx: &Sender<Reply>) -> bool {
+    let (Some((id, page, mention)), Some(index), Some((_, renderer))) =
+        (st.mention.take(), &st.index, &st.current)
+    else {
+        return true;
+    };
+    let place = index.find(page, &mention);
+    let found = place.and_then(|place| renderer.mentioned(place, &mention));
+    let (to, found) = found.unzip();
+    tx.send(Reply::Refer { id, to, found }).is_ok()
 }
 
 /// Sends the text of the page asked for last. Returns false if the GUI is
@@ -1017,6 +1132,18 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
         } => {
             if st.current.as_ref().is_some_and(|(d, _)| *d == doc) {
                 st.refer = Some((id, to, name, text));
+                st.mention = None;
+            }
+        }
+        Request::Mention {
+            doc,
+            id,
+            page,
+            mention,
+        } => {
+            if st.current.as_ref().is_some_and(|(d, _)| *d == doc) {
+                st.mention = Some((id, page, mention));
+                st.refer = None;
             }
         }
         // The file thread reads the file and answers with `Loaded`.
@@ -1695,7 +1822,7 @@ mod tests {
                 text: text.into(),
             });
             let found = wait_for(&w, 10.0, |r| match r {
-                Reply::Refer { id: i, found } if i == id => Some(found),
+                Reply::Refer { id: i, found, .. } if i == id => Some(found),
                 _ => None,
             });
             let found = found.expect("a reply").expect("found");
@@ -2024,6 +2151,62 @@ mod tests {
         // Between two lines of the text.
         assert!(around.starts_with("jumps over the lazy dog"), "{around}");
         assert!(around.contains("(1) The quick brown fox"), "{around}");
+    }
+
+    /// A paper without links: the numbers in its text lead to its sources and
+    /// its equations, and what only looks like one leads nowhere.
+    #[test]
+    fn numbers_without_links() {
+        let r = Renderer::open_bytes(&fixture("nolinks.pdf")).unwrap();
+        let pages = 0..r.page_count();
+        let index = Index::new(&pages.map(|p| r.marks(p as u32)).collect::<Vec<_>>());
+        // What is shown for the number that `words` have at their end.
+        let shown = |page: usize, words: &str| -> Option<String> {
+            let content = r.content(page as u32).unwrap();
+            let hit = r.search(page as u32, words).unwrap().into_iter().next();
+            let hit = *hit.unwrap_or_else(|| panic!("{words}")).last().unwrap();
+            let at = hit.right_center() - egui::vec2(2.0, 0.0);
+            let mention = mention::at(&content, at)?;
+            let place = index.find(page, &mention)?;
+            let (to, found) = r.mentioned(place, &mention)?;
+            Some(r.content(to.page as u32).unwrap().words_in(found.whole))
+        };
+        for (words, expected) in [
+            ("jump over dogs [1]", "A. First"),
+            ("measured before [2", "A. Second"),
+            ("before [2, 3", "A. Third"),
+            ("before [2, 3, 5]", "A. Fifth"),
+            ("A survey [7", "A. Seventh"),
+            ("[8]–[10]", "A. Tenth"),
+            ("derivative of (1)", "(1)"),
+            ("From (1) and (2)", "(2)"),
+            ("Substituting (4)", "(4)"),
+            ("and Eq. 2", "(2)"),
+            ("With (5)", "(5)"),
+        ] {
+            let text = shown(0, words)
+                .or_else(|| panic!("nothing for {words}"))
+                .unwrap();
+            assert!(text.contains(expected), "{words}: {text}");
+            // All of an entry, up to the next one.
+            let is_entry = expected.starts_with('A');
+            assert!(!is_entry || text.contains("1–9."), "{words}: {text}");
+            assert!(
+                !is_entry || !text.contains("Foxes, vol. 3, pp. 1–9.["),
+                "{text}"
+            );
+        }
+        for words in [
+            "over the interval [1",
+            "parts: (1)",
+            "(2)",
+            "time by (1)",
+            "Fig. (3)",
+            "Equation (1)",
+            "equation (9)",
+        ] {
+            assert_eq!(shown(0, words), None, "{words}");
+        }
     }
 
     /// What is easy to take for something else.

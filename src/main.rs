@@ -21,6 +21,7 @@ mod frame;
 mod home;
 mod instance;
 mod layout;
+mod mention;
 mod names;
 mod outline;
 mod output;

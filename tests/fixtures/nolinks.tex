@@ -1,0 +1,64 @@
+% A paper in two columns without a single link, for the tests of what the
+% numbers in the text refer to: sources, equations, and what only looks like
+% them.
+% Rebuild: pdflatex nolinks.tex (three times).
+\documentclass[twocolumn]{article}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\newcommand{\filler}{The quick brown fox jumps over the lazy dog while the
+  previewer redraws the page. }
+\newcommand{\para}{\filler\filler\filler\par}
+\begin{document}
+\section{Introduction}
+Foxes jump over dogs \cite{one}, and the time it takes was measured before
+\cite{two,three,five}. A survey \cite[Theorem 3]{seven} lists more, and
+\cite{eight}--\cite{ten} go on from there. For $x\in[1,2]$ the height is
+known, over the interval [1, 2] it grows, and the samples $x[3]$ are given.
+This paper has three parts: (1) a model of the fox, (2) one of the dog, and
+(3) a test. It saves time by (1) drawing less and (2) drawing it once.
+\para
+
+\section{Model}
+The height of a fox is
+\begin{equation}\label{height}
+  h(t) = v t - \frac{g t^2}{2},
+\end{equation}
+where $v$ is its speed. The derivative of \eqref{height} is
+\begin{equation}\label{speed}
+  \dot h(t) = v - g t.
+\end{equation}
+From \eqref{height} and \eqref{speed} it follows that
+\begin{align}
+  t_0 &= \arg\max_t h(t) \label{first} \\
+      &= \frac{v}{g}. \label{second}
+\end{align}
+Substituting \eqref{second} into \eqref{height} gives the height of the jump,
+and Eq.~\ref{speed} its time. Fig.~(3) is not here, and $f(2)$ is a number.
+\para\para\para\para\para\para\para\para
+
+\section{Test}
+\begin{equation}\label{last}
+  h_0 = \frac{v^2}{2 g}
+\end{equation}
+With \eqref{last}, all foxes clear all dogs \cite{four,six}. Equation (1) of
+\cite{two} says so too, and there is no equation (9) in this paper.
+\para\para\para\para\para\para\para\para\para\para\para\para
+\filler By \eqref{last}, the height is the square of the speed \cite{one}.
+\para\para\para\para\para\para\para
+
+\begin{thebibliography}{99}
+\newcommand{\entry}[2]{\bibitem{#1} A.~#2 and B.~Other, ``On foxes that jump
+  over lazy dogs, and on the time that this takes,'' \emph{Journal of Quick
+  Brown Foxes}, vol.~3, pp.~1--9.}
+\entry{one}{First}
+\entry{two}{Second}
+\entry{three}{Third}
+\entry{four}{Fourth}
+\entry{five}{Fifth}
+\entry{six}{Sixth}
+\entry{seven}{Seventh}
+\entry{eight}{Eighth}
+\entry{nine}{Ninth}
+\entry{ten}{Tenth}
+\end{thebibliography}
+\end{document}

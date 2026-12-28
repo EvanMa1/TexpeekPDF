@@ -10,8 +10,9 @@
 | `src/frame.rs` | Windows only: has that row take the place of the title bar of each window, and gives the window its icon |
 | `src/home.rs` | which window a tab is in: the one to draw again when its other thread is done |
 | `src/tab.rs` | one tab: toolbar, page view, search bar, marks on the scroll bar, keyboard and mouse, asking for pages to be rendered |
-| `src/tab/preview.rs` | the card of a link: when it comes and goes, how large it is, and where |
+| `src/tab/preview.rs` | the card of a link or a number: when it comes and goes, how large it is, and where |
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
+| `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
 | `src/chrome.rs` | the look: light and dark colors, icons, small widgets |
 | `src/paper.rs` | page colors: the presets, the user's own, dark or light ink |
@@ -113,7 +114,7 @@ cd tests/fixtures
 pdflatex -synctex=1 -interaction=nonstopmode sample.tex
 pdflatex -interaction=nonstopmode slides.tex
 for i in 1 2; do pdflatex -interaction=nonstopmode outline.tex; done
-for f in links refs report beamer; do
+for f in links nolinks refs report beamer; do
   for i in 1 2 3; do pdflatex -interaction=nonstopmode $f.tex; done
 done
 for f in chinese mixed; do

@@ -1,6 +1,8 @@
 //! The card that shows what a link leads to, next to the link: the page the
 //! place is on, scrolled to what the link refers to, which is marked. The
-//! pointer can go into the card, to scroll it.
+//! pointer can go into the card, to scroll it. A number in the text that is
+//! that of an equation or of an entry of the references has one as well,
+//! without a link (see [`crate::mention`]).
 
 use super::*;
 
@@ -29,9 +31,11 @@ const MARGIN: Vec2 = vec2(10.0, 2.0);
 /// What a link leads to, being looked at.
 pub struct Preview {
     pub id: u64,
-    pub link: LinkId,
-    target: outline::Target,
-    /// What the link refers to, once known, and when that was.
+    pub source: Source,
+    /// The place it leads to. That of a number in the text is not known at
+    /// first, and may not be known at all: there is no card then.
+    target: Option<outline::Target>,
+    /// What it refers to, once known, and when that was.
     found: Option<(Option<refer::Found>, Instant)>,
     /// Where the card is, once that is known.
     card: Option<Card>,
@@ -47,8 +51,18 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn found(&mut self, found: Option<refer::Found>) {
+    pub fn found(&mut self, to: Option<outline::Target>, found: Option<refer::Found>) {
+        self.target = to;
         self.found = Some((found, Instant::now()));
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    #[cfg(test)]
+    pub fn page(&self) -> Option<usize> {
+        self.target.map(|to| to.page)
     }
 
     #[cfg(test)]
@@ -261,12 +275,12 @@ impl Tab {
         let Some(card) = self.preview.take_if(|p| p.shown) else {
             return false;
         };
-        self.quiet = Some(card.link);
+        self.quiet = Some(card.source);
         true
     }
 
-    /// Shows what the link under the pointer leads to, once it has rested
-    /// there: a place in the document in a card, or an address. `busy` if
+    /// Shows what `on`, which is under the pointer, leads to, once it has
+    /// rested there: a place in the document in a card, or an address. `busy` if
     /// the pointer is doing something else on the pages. Returns the tiles
     /// the card still needs.
     #[allow(clippy::too_many_arguments)]
@@ -275,7 +289,7 @@ impl Tab {
         sh: &mut Shared,
         chrome: &Chrome,
         lay: &Layout,
-        link: Option<LinkId>,
+        on: Option<Source>,
         busy: bool,
         origin: Pos2,
         view: Rect,
@@ -296,17 +310,17 @@ impl Tab {
             .as_ref()
             .is_some_and(|l| (l.zoom - lay.zoom).abs() > 1e-6);
 
-        // The link the pointer rests on. While the pages move under it,
-        // cards would come and go.
-        self.quiet = self.quiet.filter(|q| Some(*q) == link);
-        self.hover = match link.filter(|l| !busy && Some(*l) != self.quiet) {
-            Some(link) => {
+        // What the pointer rests on. While the pages move under it, cards
+        // would come and go.
+        self.quiet.take_if(|q| Some(&*q) != on.as_ref());
+        self.hover = match on.filter(|on| !busy && Some(on) != self.quiet.as_ref()) {
+            Some(on) => {
                 let same = self
                     .hover
                     .take()
-                    .filter(|h| h.link == link && h.scroll == self.scroll && !zooming);
+                    .filter(|h| h.on == on && h.scroll == self.scroll && !zooming);
                 Some(same.unwrap_or(Hover {
-                    link,
+                    on,
                     scroll: self.scroll,
                     since: Instant::now(),
                 }))
@@ -334,7 +348,7 @@ impl Tab {
                         && card.look == self.pages_look
                         && grace.is_none_or(|t| !t.is_zero())
                 }
-                _ => self.hover.as_ref().is_some_and(|h| h.link == p.link),
+                _ => self.hover.as_ref().is_some_and(|h| h.on == p.source),
             };
             if !stays {
                 self.preview = None;
@@ -344,13 +358,13 @@ impl Tab {
         }
 
         if let Some(h) = &self.hover
-            && self.preview.as_ref().is_none_or(|p| p.link != h.link)
+            && self.preview.as_ref().is_none_or(|p| p.source != h.on)
         {
-            let link = h.link;
+            let on = h.on.clone();
             let rest = DELAY.saturating_sub(h.since.elapsed());
             if rest.is_zero() {
                 self.preview = None;
-                self.preview_of(sh, chrome, lay, link, origin, view);
+                self.preview_of(sh, chrome, lay, on, origin, view);
             } else {
                 ctx.request_repaint_after(rest);
             }
@@ -358,64 +372,84 @@ impl Tab {
         self.card(sh, chrome, lay, origin, view)
     }
 
-    /// Where link `link` is on screen.
-    fn link_on_screen(&self, lay: &Layout, link: LinkId, origin: Pos2) -> Option<Rect> {
-        let l = self.links.get(&link.0)?.get(link.1)?;
-        let page = lay.pages.get(link.0)?;
+    /// Where it is on screen.
+    fn on_screen(&self, lay: &Layout, source: &Source, origin: Pos2) -> Option<Rect> {
+        let (page, rect) = match source {
+            Source::Link((page, i)) => (*page, self.links.get(page)?.get(*i)?.rect),
+            Source::Mention(page, m) => (*page, m.rect),
+        };
+        let page = lay.pages.get(page)?;
         let corner = origin + vec2(page.x, page.y);
         Some(Rect::from_min_max(
-            corner + l.rect.min.to_vec2() * lay.zoom,
-            corner + l.rect.max.to_vec2() * lay.zoom,
+            corner + rect.min.to_vec2() * lay.zoom,
+            corner + rect.max.to_vec2() * lay.zoom,
         ))
     }
 
-    /// Asks what a link refers to, or shows its address.
+    /// Asks what it refers to, or shows the address of a link.
     fn preview_of(
         &mut self,
         sh: &mut Shared,
         chrome: &Chrome,
         lay: &Layout,
-        link: LinkId,
+        source: Source,
         origin: Pos2,
         view: Rect,
     ) {
-        let l = self.links.get(&link.0).and_then(|l| l.get(link.1));
-        let (Some(doc), Some(l)) = (&self.doc, l) else {
+        let Some(doc) = self.doc.as_ref().map(|d| d.id) else {
             return;
         };
-        match &l.to {
-            LinkTo::Place(target) => {
-                // The words of the link tell what to look for.
-                let Some(content) = self.pages.get(&link.0) else {
+        let id = self.next_id();
+        let (request, target) = match &source {
+            Source::Link((page, i)) => {
+                let Some(l) = self.links.get(page).and_then(|l| l.get(*i)) else {
                     return;
                 };
-                self.next_id += 1;
-                self.worker.send(Request::Refer {
-                    doc: doc.id,
-                    id: self.next_id,
-                    to: *target,
+                let to = match &l.to {
+                    LinkTo::Place(to) => *to,
+                    LinkTo::Uri(uri) => {
+                        if let Some(at) = self.on_screen(lay, &source, origin) {
+                            show_address(sh, chrome, uri, at, view);
+                        }
+                        return;
+                    }
+                };
+                // The words of the link tell what to look for.
+                let Some(content) = self.pages.get(page) else {
+                    return;
+                };
+                let request = Request::Refer {
+                    doc,
+                    id,
+                    to,
                     name: l.name.clone(),
                     text: content.words_in(l.rect),
-                });
-                self.preview = Some(Preview {
-                    id: self.next_id,
-                    link,
-                    target: *target,
-                    found: None,
-                    card: None,
-                    shown: false,
-                    frames: 0,
-                    left: None,
-                    #[cfg(test)]
-                    offset: Vec2::ZERO,
-                });
+                };
+                (request, Some(to))
             }
-            LinkTo::Uri(uri) => {
-                if let Some(at) = self.link_on_screen(lay, link, origin) {
-                    show_address(sh, chrome, uri, at, view);
-                }
+            Source::Mention(page, mention) => {
+                let request = Request::Mention {
+                    doc,
+                    id,
+                    page: *page,
+                    mention: mention.clone(),
+                };
+                (request, None)
             }
-        }
+        };
+        self.worker.send(request);
+        self.preview = Some(Preview {
+            id,
+            source,
+            target,
+            found: None,
+            card: None,
+            shown: false,
+            frames: 0,
+            left: None,
+            #[cfg(test)]
+            offset: Vec2::ZERO,
+        });
     }
 
     /// Shows the card, once it is known what is in it. Returns the tiles
@@ -429,21 +463,24 @@ impl Tab {
         view: Rect,
     ) -> Vec<TileKey> {
         let ctx = &sh.ctx.clone();
-        let link = self.preview.as_ref().map(|p| p.link);
-        let link = link.and_then(|l| self.link_on_screen(lay, l, origin));
+        let link = self.preview.as_ref();
+        let link = link.and_then(|p| self.on_screen(lay, &p.source, origin));
         let look = self.pages_look;
         let pages = (self.scroll, look);
         let (Some(link), Some(p), Some(doc)) = (link, &mut self.preview, &self.doc) else {
             self.preview = None;
             return Vec::new();
         };
-        let (Some((found, since)), Some(size)) = (p.found, doc.sizes.get(p.target.page)) else {
+        let (Some((found, since)), Some(target)) = (p.found, p.target) else {
+            return Vec::new();
+        };
+        let Some(size) = doc.sizes.get(target.page) else {
             return Vec::new();
         };
         let paper = vec2(size.w, size.h);
         let card = p.card.get_or_insert_with(|| {
             Card::new(link, view, pages, |room| {
-                Framing::new(paper, &p.target, found.as_ref(), lay.zoom, room)
+                Framing::new(paper, &target, found.as_ref(), lay.zoom, room)
             })
         });
         let card = card.clone();
@@ -451,7 +488,7 @@ impl Tab {
             cache: &mut sh.cache,
             frame: sh.frame,
             doc: doc.id,
-            page: p.target.page,
+            page: target.page,
             size: *size,
             scale: card.frame.scale,
             ppp: ctx.pixels_per_point(),
@@ -499,7 +536,7 @@ impl Tab {
             painter.text(
                 foot.left_center() + vec2(10.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                format!("Page {}", p.target.page + 1),
+                format!("Page {}", target.page + 1),
                 egui::FontId::proportional(11.0),
                 chrome.text2,
             );
