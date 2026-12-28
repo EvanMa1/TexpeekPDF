@@ -57,6 +57,7 @@ The PDF must contain internal links. LaTeX documents need the `hyperref` package
 - `Ctrl+F` searches while you type. Matches are marked on the page and on the scroll bar.
 - Finds phrases across lines, words hyphenated at the end of a line, and Chinese text.
 - Drag to select text, `Ctrl+C` to copy. The lines of a paragraph are joined.
+- A double click selects a word; in Chinese text, what is between two punctuation marks. If the PDF has a SyncTeX file, a double click is an [inverse search](#forward-and-inverse-search).
 
 <p align="center"><img src="docs/media/search.gif" alt="Searching for a word, going through the matches, then selecting text" width="600"></p>
 
@@ -155,7 +156,7 @@ Options written the way SumatraPDF does, such as `-forward-search`, are accepted
 | ---- | ---- |
 | `Ctrl+Alt+V` opens the PDF in a tab of VS Code | Check that `latex-workshop.view.pdf.viewer` is `external` and is not overridden by the settings of the workspace |
 | `Ctrl+Alt+V` or `Ctrl+Alt+J` does nothing | Check the paths in the two `.command` settings; LaTeX Workshop shows no message if a path is wrong. Then check whether another extension uses the same keys |
-| Message `no SyncTeX file` | Compile with `-synctex=1`. The default recipe of LaTeX Workshop includes it; for a custom recipe, add it to the `args` of the tool in `latex-workshop.latex.tools` |
+| Message `no SyncTeX file`, or a double click only selects a word | Compile with `-synctex=1`. The default recipe of LaTeX Workshop includes it; for a custom recipe, add it to the `args` of the tool in `latex-workshop.latex.tools` |
 | The PDF jumps to the line of the cursor after each build | Delete `latex-workshop.synctex.afterBuild.enabled` from the settings of VS Code |
 | A jump lands slightly off | The PDF is older than the source. Compile again, then jump |
 | VS Code is connected to WSL, a container or SSH, and the keys do nothing | LaTeX Workshop runs on the remote side and cannot start `texpeek.exe`. Open the folder in a local VS Code window on Windows; LaTeX can still run in WSL or Docker |
@@ -184,7 +185,7 @@ In the program: ☰ → Help → Mouse and keys.
 | `F9` | Outline |
 | `Ctrl+I` | Night mode |
 | `F5` | Reload the PDF |
-| Double click on the page | Inverse search |
+| Double click on the page | Inverse search; if the PDF has no SyncTeX file, select a word |
 
 ## Building from source
 

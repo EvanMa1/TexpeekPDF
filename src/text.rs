@@ -853,6 +853,56 @@ impl PageContent {
         })
     }
 
+    /// The word at `p`, from where to where: letters and digits, or a single
+    /// sign. A word broken at the end of a line is one with the rest of it.
+    /// Chinese has no spaces between its words: there it is what is between
+    /// two marks, or the ends of the line.
+    pub fn word_at(&self, p: Pos2) -> Option<(Cursor, Cursor)> {
+        let mut best: Option<((f32, f32), usize, usize)> = None;
+        for (i, l) in self.lines.iter().enumerate() {
+            let reach = 0.3 * l.size;
+            for (j, g) in l.glyphs.iter().enumerate() {
+                // The boxes of letters in lines close to each other overlap.
+                let away = (g.rect.distance_to_pos(p), g.rect.center().distance(p));
+                let nearer = best.is_none_or(|(least, ..)| away < least);
+                if !g.c.is_whitespace() && away.0 <= reach && nearer {
+                    best = Some((away, i, j));
+                }
+            }
+        }
+        let (_, line, glyph) = best?;
+        let (first, end) = word_around(&self.lines[line].glyphs, glyph);
+        let mut from = Cursor { line, glyph: first };
+        let mut to = Cursor { line, glyph: end };
+        // Whether line `i` ends with a part of a word that goes on in the next.
+        let is_broken = |i: usize| {
+            let (a, b) = (&self.lines[i], &self.lines[i + 1]);
+            !a.ends_block && !a.is_beside(b) && is_broken(&a.glyphs, &b.glyphs)
+        };
+        let glyphs = &self.lines[line].glyphs;
+        let rest = || glyphs[end..].iter().filter(|g| !g.c.is_whitespace());
+        if line + 1 < self.lines.len()
+            && rest().all(|g| is_hyphen(g.c))
+            && glyphs[first..end].iter().all(|g| is_of_word(g.c))
+            && is_broken(line)
+        {
+            let next = &self.lines[line + 1].glyphs;
+            to = Cursor {
+                line: line + 1,
+                glyph: word_around(next, 0).1,
+            };
+        }
+        if line > 0 && first == 0 && is_broken(line - 1) {
+            let before = &self.lines[line - 1].glyphs;
+            let last = before.iter().rposition(|g| is_of_word(g.c))?;
+            from = Cursor {
+                line: line - 1,
+                glyph: word_around(before, last).0,
+            };
+        }
+        Some((from, to))
+    }
+
     pub fn start(&self) -> Cursor {
         Cursor { line: 0, glyph: 0 }
     }
@@ -980,6 +1030,37 @@ impl PageContent {
         let cell = row().any(|k| left(k) > start + em && at(i + 1, k));
         (!cell && !is_broken(&a.glyphs, &b.glyphs)).then_some(' ')
     }
+}
+
+/// Whether `c` is a character of words.
+fn is_of_word(c: char) -> bool {
+    // Accents can be characters of their own.
+    c.is_alphanumeric() || c == '_' || matches!(c, '\u{300}'..='\u{36F}')
+}
+
+/// The word that glyph `i` of a line is in: its first glyph and the one after
+/// its last. A sign that is not of a word is alone.
+fn word_around(glyphs: &[Glyph], i: usize) -> (usize, usize) {
+    let c = |i: usize| glyphs.get(i).map_or(' ', |g| g.c);
+    // "don't" is one word, and "3.14" one number.
+    let is_joint = |i: usize| {
+        let both = |of: fn(&char) -> bool| i > 0 && of(&c(i - 1)) && of(&c(i + 1));
+        match c(i) {
+            '\'' | '\u{2019}' => both(|c| c.is_alphabetic()),
+            '.' | ',' => both(char::is_ascii_digit),
+            '\u{AD}' => true,
+            _ => false,
+        }
+    };
+    if !is_of_word(c(i)) && !is_joint(i) {
+        return (i, i + 1);
+    }
+    let cjk = is_cjk(c(i));
+    let is_mine = |i: usize| is_of_word(c(i)) && is_cjk(c(i)) == cjk;
+    let is_in = |i: usize| is_mine(i) || !cjk && is_joint(i);
+    let first = (0..i).rev().take_while(|&j| is_in(j)).last().unwrap_or(i);
+    let last = (i + 1..glyphs.len()).take_while(|&j| is_in(j)).last();
+    (first, last.unwrap_or(i) + 1)
 }
 
 /// Whether line `a` ends with a part of a word that goes on in line `b`.
@@ -1217,6 +1298,73 @@ mod tests {
             Some(Cursor { line: 1, glyph: 5 })
         );
         assert_eq!(PageContent::default().cursor_at(pos2(0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn the_word_at_a_place() {
+        let word = |p: &PageContent, line: usize, glyph: usize| {
+            let at = p.lines[line].glyphs[glyph].rect.center();
+            let (from, to) = p.word_at(at)?;
+            let mut out = String::new();
+            p.text(from, to, &mut out);
+            Some(out)
+        };
+        let one = |text: &str, glyph: usize| {
+            let lines = vec![line(text, 50.0, 100.0, true)];
+            word(&PageContent { lines }, 0, glyph)
+        };
+        let text = "We don't use low-bit (3.14, 1,000) x_1 = 2.";
+        for (at, expected) in [
+            (0, "We"),
+            (3, "don't"),
+            (7, "don't"),
+            (14, "low"),
+            (16, "-"),
+            (18, "bit"),
+            (21, "("),
+            (22, "3.14"),
+            (24, "3.14"),
+            (26, ","),
+            (29, "1,000"),
+            (35, "x_1"),
+            (39, "="),
+            (41, "2"),
+            (42, "."),
+        ] {
+            assert_eq!(one(text, at).as_deref(), Some(expected), "{at}");
+        }
+        // Not a gap between two words, nor the margin.
+        let gap = PageContent {
+            lines: vec![line("a          b", 50.0, 100.0, true)],
+        };
+        assert_eq!(word(&gap, 0, 5), None);
+        assert_eq!(gap.word_at(pos2(10.0, 95.0)), None);
+        assert_eq!(gap.word_at(pos2(50.0, 300.0)), None);
+        assert_eq!(PageContent::default().word_at(pos2(50.0, 100.0)), None);
+
+        // Between two marks in Chinese; a name in Latin letters is another.
+        let zh = "本文提出一种方法，用CNN做检测。";
+        assert_eq!(one(zh, 2).as_deref(), Some("本文提出一种方法"));
+        assert_eq!(one(zh, 9).as_deref(), Some("用"));
+        assert_eq!(one(zh, 11).as_deref(), Some("CNN"));
+        assert_eq!(one(zh, 14).as_deref(), Some("做检测"));
+
+        // Broken at the end of a line, from either half of it.
+        let broken = PageContent {
+            lines: vec![
+                line("on the detec-", 50.0, 100.0, false),
+                line("tion of targets", 50.0, 112.0, true),
+                line("a low-", 50.0, 140.0, true),
+                line("bit one", 50.0, 160.0, true),
+            ],
+        };
+        assert_eq!(word(&broken, 0, 9).as_deref(), Some("detection"));
+        assert_eq!(word(&broken, 1, 2).as_deref(), Some("detection"));
+        assert_eq!(word(&broken, 0, 4).as_deref(), Some("the"));
+        assert_eq!(word(&broken, 1, 6).as_deref(), Some("of"));
+        // Of another paragraph.
+        assert_eq!(word(&broken, 2, 3).as_deref(), Some("low"));
+        assert_eq!(word(&broken, 3, 1).as_deref(), Some("bit"));
     }
 
     #[test]

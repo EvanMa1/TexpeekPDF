@@ -1624,9 +1624,10 @@ pub enum Answer {
         pdf: PathBuf,
         result: Result<Forward, String>,
     },
+    /// `None` if the PDF has no SyncTeX file.
     Inverse {
         pdf: PathBuf,
-        result: Result<Source, String>,
+        result: Result<Option<Source>, String>,
     },
 }
 
@@ -1679,11 +1680,16 @@ impl Cache {
                 let result = self.get(&pdf).and_then(|s| s.forward(&tex, line));
                 Answer::Forward { pdf, result }
             }
+            Query::Inverse { pdf, .. } if file_for(&pdf).is_none() => {
+                let result = Ok(None);
+                Answer::Inverse { pdf, result }
+            }
             Query::Inverse { pdf, page, x, y } => {
                 let result = self.get(&pdf).and_then(|s| {
-                    s.inverse(page, x, y)
-                        .ok_or_else(|| "no source for that place".to_string())
+                    let source = s.inverse(page, x, y);
+                    source.ok_or_else(|| "no source for that place".to_string())
                 });
+                let result = result.map(Some);
                 Answer::Inverse { pdf, result }
             }
         }

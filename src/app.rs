@@ -1327,7 +1327,13 @@ impl Core {
                 }
                 Answer::Inverse { pdf, result } => {
                     let started = match result {
-                        Ok(source) => {
+                        Ok(None) => {
+                            // Not one of LaTeX's: a double click is for the
+                            // word there, as in other viewers.
+                            self.with_tab_of(&pdf, |tab, _| tab.select_word());
+                            Ok(())
+                        }
+                        Ok(Some(source)) => {
                             let tx = self.sh.outcome_tx.clone();
                             let repaint = ctx.clone();
                             let about = pdf.clone();
@@ -3589,6 +3595,59 @@ mod tests {
         }
         assert_eq!(w.tab().place().y, seen[1]);
         assert_eq!(w.tab().sources_asked, 0);
+    }
+
+    /// A PDF without a SyncTeX file has no source to go to: a double click
+    /// selects the word there, and nothing is reported.
+    #[test]
+    fn a_double_click_selects_a_word() {
+        let mut w = opened("links.pdf");
+        let at = |w: &Window, word: &str| w.on_pages(w.tab().words_at(0, word).unwrap());
+        for (word, gap) in [("Introduction", 100), ("resting", 400)] {
+            let place = at(&w, word);
+            w.clicks(place, 2, gap);
+            w.until(|app| app.tabs[0].has_selection());
+            assert_eq!(w.tab().selected_text().as_deref(), Some(word));
+            assert!(!w.tab().has_error());
+            w.wait(90);
+        }
+        // A third click leaves it, and one after that drops it.
+        let place = at(&w, "document tests");
+        w.clicks(place, 3, 100);
+        w.until(|app| app.tabs[0].has_selection());
+        w.wait(90);
+        assert!(w.tab().has_selection());
+        w.clicks(place, 1, 0);
+        assert!(!w.tab().has_selection());
+        w.wait(90);
+        // One that is over by the time the answer comes selects nothing.
+        w.clicks(place, 2, 100);
+        w.wait(90);
+        let other = at(&w, "Introduction");
+        w.clicks(other, 1, 0);
+        let end = Instant::now() + Duration::from_millis(300);
+        w.until(|_| Instant::now() > end);
+        assert!(!w.tab().has_selection());
+        // It waits for the text of the page.
+        w.wait(90);
+        w.app.tabs[0].take_page(0);
+        w.clicks(other, 2, 100);
+        w.until(|app| app.tabs[0].has_selection());
+        assert_eq!(w.tab().selected_text().as_deref(), Some("Introduction"));
+
+        // With a SyncTeX file it is for the source, whatever comes of it.
+        let dir = folder("double-click", &["other.pdf"]);
+        std::fs::copy(fixture("links.pdf"), dir.join("links.pdf")).unwrap();
+        std::fs::write(dir.join("links.synctex"), "not one").unwrap();
+        w.open(&dir.join("links.pdf"));
+        w.until(shows(&dir.join("links.pdf")));
+        w.until(|app| app.tabs[1].knows_page(0));
+        w.wait(90);
+        let place = at(&w, "Introduction");
+        w.clicks(place, 2, 100);
+        w.until(|app| app.tabs[1].has_error());
+        assert!(!w.tab().has_selection());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// To egui it is the end of three clicks then.

@@ -57,6 +57,7 @@ PDF 需要包含内部链接。LaTeX 文档需要加载 `hyperref` 宏包。
 - `Ctrl+F` 搜索，输入时即时查找，匹配项在页面和滚动条上标出。
 - 可以匹配跨行的词组、行末断开的单词和中文。
 - 拖动选中文字，`Ctrl+C` 复制。同一段落的各行合并为一段。
+- 双击选中一个词，中文选中两个标点之间的一段。PDF 有 SyncTeX 文件时，双击是[反向搜索](#正向搜索和反向搜索)。
 
 <p align="center"><img src="docs/media/search.gif" alt="搜索一个词，逐个查看，再选中一段文字" width="600"></p>
 
@@ -155,7 +156,7 @@ xterm -e vim +%l "%f"      # Linux
 | ---- | ---- |
 | 按 `Ctrl+Alt+V`，PDF 在 VS Code 的标签里打开 | 检查 `latex-workshop.view.pdf.viewer` 是不是 `external`，有没有被工作区的设置覆盖 |
 | 按 `Ctrl+Alt+V` 或 `Ctrl+Alt+J` 没有反应 | 检查两项 `.command` 设置里的路径，路径错误时 LaTeX Workshop 不会提示。再检查这两组按键有没有被其他扩展占用 |
-| 提示 `no SyncTeX file` | 编译时加 `-synctex=1`。LaTeX Workshop 默认的 recipe 已经包含；自定义的 recipe 需要在 `latex-workshop.latex.tools` 里给对应工具的 `args` 加上 |
+| 提示 `no SyncTeX file`，或者双击只选中一个词 | 编译时加 `-synctex=1`。LaTeX Workshop 默认的 recipe 已经包含；自定义的 recipe 需要在 `latex-workshop.latex.tools` 里给对应工具的 `args` 加上 |
 | 每次编译后，PDF 跳到光标所在的行 | 删除 VS Code 设置里的 `latex-workshop.synctex.afterBuild.enabled` |
 | 跳转的位置有偏差 | PDF 比源码旧，重新编译后再跳转 |
 | VS Code 连接着 WSL、容器或 SSH，按键没有反应 | LaTeX Workshop 运行在远端，无法启动 `texpeek.exe`。在 Windows 本机的 VS Code 窗口里打开文件夹，LaTeX 仍然可以在 WSL 或 Docker 里运行 |
@@ -184,7 +185,7 @@ xterm -e vim +%l "%f"      # Linux
 | `F9` | 目录 |
 | `Ctrl+I` | 夜间模式 |
 | `F5` | 重新读取 PDF |
-| 双击页面 | 反向搜索 |
+| 双击页面 | 反向搜索；PDF 没有 SyncTeX 文件时，选中一个词 |
 
 ## 从源码构建
 

@@ -289,6 +289,16 @@ impl Clicked {
     }
 }
 
+/// Where the page was double-clicked last: for the word there, if the PDF
+/// has no source to go to.
+struct Word {
+    page: usize,
+    /// Points from the top left corner of the page.
+    at: Pos2,
+    /// It is known that there is no source.
+    wanted: bool,
+}
+
 /// A click on a page whose links are not known yet.
 struct Early {
     page: usize,
@@ -399,6 +409,7 @@ pub struct Tab {
     clicked: Clicked,
     /// The last click, until it is known whether it was on a link.
     early: Option<Early>,
+    word: Option<Word>,
     /// How often the source was asked for.
     #[cfg(test)]
     pub sources_asked: usize,
@@ -467,6 +478,7 @@ impl Tab {
             was_on_card: false,
             clicked: Clicked::Elsewhere,
             early: None,
+            word: None,
             #[cfg(test)]
             sources_asked: 0,
             #[cfg(test)]
@@ -662,6 +674,36 @@ impl Tab {
         self.selection.is_some()
     }
 
+    /// The text selected.
+    #[cfg(test)]
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection?.text(&self.pages)
+    }
+
+    /// Whether an error is reported.
+    #[cfg(test)]
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// Where on page `page` the first match of `words` is, from the corner
+    /// of the view on.
+    #[cfg(test)]
+    pub fn words_at(&self, page: usize, words: &str) -> Option<Vec2> {
+        let found = text::find(&self.pages.get(&page)?.lines, words, 1);
+        let at = found.first()?.first()?.center();
+        let lay = self.layout.as_ref()?;
+        let corner = vec2(lay.pages[page].x, lay.pages[page].y) - self.scroll;
+        Some(corner + at.to_vec2() * lay.zoom)
+    }
+
+    /// Takes away the text of a page, as if it had not come yet.
+    #[cfg(test)]
+    pub fn take_page(&mut self, page: usize) {
+        self.pages.remove(&page).unwrap();
+        self.pages_asked.remove(&page);
+    }
+
     /// The end of the selection that moves.
     #[cfg(test)]
     pub fn selected_to(&self) -> Option<(usize, crate::text::Cursor)> {
@@ -752,6 +794,7 @@ impl Tab {
         self.hover = None;
         self.preview = None;
         self.early = None;
+        self.word = None;
         self.zoom_focus = None;
         // The text of a long document that was scrolled through is large.
         if !self.copy_pending {
@@ -774,7 +817,8 @@ impl Tab {
     }
 
     /// Asks for the source of a point of the page view (in content
-    /// coordinates of layout `lay`), to open it in the editor.
+    /// coordinates of layout `lay`), to open it in the editor. The answer can
+    /// be that there is none: see [`Tab::select_word`].
     fn inverse_search(&mut self, sh: &mut Shared, lay: &Layout, at: Vec2) {
         let Some(doc) = &self.doc else { return };
         let page = lay.page_at_y(at.y);
@@ -784,12 +828,35 @@ impl Tab {
         if let (true, Some(t)) = (on_page, to_tex) {
             #[cfg(test)]
             (self.sources_asked += 1);
-            let (x, y) = t.apply((at.x - r.x) / lay.zoom, (at.y - r.y) / lay.zoom);
+            let at = pos2((at.x - r.x) / lay.zoom, (at.y - r.y) / lay.zoom);
+            self.word = Some(Word {
+                page,
+                at,
+                wanted: false,
+            });
+            let (x, y) = t.apply(at.x, at.y);
             sh.searcher.send(Query::Inverse {
                 pdf: doc.path.clone(),
                 page,
                 x,
                 y,
+            });
+        }
+    }
+
+    /// The PDF has no source to go to: selects the word that was
+    /// double-clicked, now or once the text of its page is known.
+    pub fn select_word(&mut self) {
+        let Some(word) = &mut self.word else { return };
+        word.wanted = true;
+        let page = word.page;
+        let Some(content) = self.pages.get(&page) else {
+            return;
+        };
+        if let Some((from, to)) = content.word_at(word.at) {
+            self.selection = Some(Selection {
+                anchor: (page, from),
+                focus: (page, to),
             });
         }
     }
@@ -1129,6 +1196,14 @@ impl Tab {
                 Reply::Content { doc, page, content } => {
                     if self.doc.as_ref().map(|d| d.id) == Some(doc) {
                         self.pages.insert(page as usize, content);
+                        let page = page as usize;
+                        if self
+                            .word
+                            .as_ref()
+                            .is_some_and(|w| w.wanted && w.page == page)
+                        {
+                            self.select_word();
+                        }
                         if self.copy_pending {
                             self.copy_selection(ctx);
                         }
@@ -1308,6 +1383,7 @@ impl Tab {
         self.hover = None;
         self.preview = None;
         self.early = None;
+        self.word = None;
     }
 
     fn next_id(&mut self) -> u64 {
@@ -2582,6 +2658,7 @@ impl Tab {
         if response.drag_started_by(PointerButton::Primary) && !touch {
             let start = ctx.input(|i| i.pointer.press_origin());
             if let Some(at) = start.and_then(|p| cursor_at(&self.pages, p)) {
+                self.word = None;
                 self.selection = Some(Selection {
                     anchor: at,
                     focus: at,
@@ -2674,11 +2751,13 @@ impl Tab {
                 // any more: they do not ask for the source of that place.
                 Clicked::Link(_) if again && link.is_none() => {
                     self.selection = None;
+                    self.word = None;
                     self.early = early;
                     before
                 }
                 Clicked::Elsewhere if again => {
                     self.selection = None;
+                    self.word = None;
                     Clicked::Done
                 }
                 _ => {
@@ -2688,8 +2767,11 @@ impl Tab {
                         self.follow(sh, &to);
                         Clicked::on(&to, Instant::now())
                     } else {
-                        self.selection = None;
                         // The third of three leaves the first two alone.
+                        if !again || self.word.is_none() {
+                            self.selection = None;
+                            self.word = None;
+                        }
                         let double = waits.filter(|e| again && e.second);
                         self.early = double.or(early);
                         Clicked::Page

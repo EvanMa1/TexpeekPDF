@@ -435,7 +435,7 @@ fn inverse_search(
 
 /// What the mouse and the keys do.
 const SHORTCUTS: [(&str, &str); 20] = [
-    ("Double click", "open the source at that place"),
+    ("Double click", "open the source there, or select a word"),
     ("Click, or rest on a link", "go there, or see what is there"),
     ("Alt+Left, Alt+Right", "back, forward"),
     ("Ctrl+O", "open PDFs"),

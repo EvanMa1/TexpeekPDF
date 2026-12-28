@@ -15,7 +15,7 @@
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
 | `src/chrome.rs` | the look: light and dark colors, icons, small widgets |
 | `src/paper.rs` | page colors: the presets, the user's own, dark or light ink |
-| `src/text.rs` | text and links of a page: the letter under the pointer, the selection, the text copied |
+| `src/text.rs` | text and links of a page: the letter and the word under the pointer, the selection, the text copied |
 | `src/find.rs` | search results: how many, which one, next and previous |
 | `src/wheel.rs` | how far a turn of the mouse wheel goes: further the faster it turns; a touchpad is left alone (no I/O) |
 | `src/layout.rs` | where pages are, what is visible, keeping a place while zooming (no I/O) |
