@@ -11,6 +11,7 @@
 | `src/home.rs` | which window a tab is in: the one to draw again when its other thread is done |
 | `src/tab.rs` | one tab: toolbar, page view, search bar, marks on the scroll bar, keyboard and mouse, asking for pages to be rendered |
 | `src/tab/preview.rs` | the card of a link or a number: when it comes and goes, how large it is, and where |
+| `src/tab/pins.rs` | cards that were pinned: where they are, and how they go on to a new version of the PDF |
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
 | `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |

@@ -42,6 +42,8 @@ const DISPLAY_LIST_CACHE: usize = 32;
 /// have any number.
 const MAX_GLYPHS: usize = 200_000;
 const MAX_LINKS: usize = 5_000;
+/// How the address of a link begins that leads to a place with a name.
+const PLACE: &str = "#nameddest=";
 /// A search stops after this many matches.
 pub const MAX_HITS: usize = 20_000;
 #[derive(Clone, Debug)]
@@ -528,6 +530,16 @@ impl Renderer {
         (found.mark.is_some() && is_whole).then_some((to, found))
     }
 
+    /// Where the place is that is called `name`.
+    fn place(&self, name: &str) -> Option<outline::Target> {
+        // See `links`.
+        let read = std::panic::AssertUnwindSafe(|| {
+            let to = self.doc.resolve_link(&format!("{PLACE}{name}"));
+            outline::target_of(to.ok()??, &self.bounds)
+        });
+        std::panic::catch_unwind(read).ok()?
+    }
+
     /// The links on a page. They are there at once, while its text and its
     /// picture can take seconds.
     pub fn links(&self, page: u32) -> Vec<Link> {
@@ -549,7 +561,7 @@ impl Renderer {
                     None => Some(LinkTo::Uri(l.uri.clone())),
                 };
                 if let (Some(to), true) = (to, rect.is_finite() && rect.is_positive()) {
-                    let name = l.uri.strip_prefix("#nameddest=").unwrap_or("").to_owned();
+                    let name = l.uri.strip_prefix(PLACE).unwrap_or("").to_owned();
                     links.push(Link { rect, to, name });
                 }
             }
@@ -662,6 +674,21 @@ fn text_lines(p: &Page, b: Rect) -> Result<Vec<Line>, String> {
     Ok(lines)
 }
 
+/// What it is that refers to something.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    /// A link that leads to the place `to`, which is called `name`; `text`
+    /// are the words of the link.
+    Link {
+        to: outline::Target,
+        name: String,
+        text: String,
+    },
+    /// A number in the text on page `page`. To answer this, all pages are
+    /// looked through once.
+    Mention { page: usize, mention: Mention },
+}
+
 /// Messages to the render thread, from the GUI thread and the file thread.
 pub enum Request {
     /// Load `path` as document number `doc`. Replaces the current document.
@@ -688,23 +715,12 @@ pub enum Request {
         needle: String,
         from: u32,
     },
-    /// What a link refers to: one of document `doc` that leads to the place
-    /// `to`, which is called `name`; `text` are the words of the link.
-    Refer {
-        doc: u64,
-        id: u64,
-        to: outline::Target,
-        name: String,
-        text: String,
-    },
-    /// What a number in the text on page `page` of document `doc` is that of.
-    /// To answer this, all pages are looked through once.
-    Mention {
-        doc: u64,
-        id: u64,
-        page: usize,
-        mention: Mention,
-    },
+    /// What something on the pages of document `doc` refers to, for the
+    /// pointer that rests on it. Replaces the last one.
+    Refer { doc: u64, id: u64, what: Question },
+    /// The same for something that is shown already, of a version before
+    /// `doc`: where it is now.
+    ReferAgain { doc: u64, id: u64, what: Question },
     /// The file thread read a file.
     Loaded(Loaded),
     /// Nobody is there any more to show the document to: end.
@@ -762,9 +778,9 @@ pub enum Reply {
     SearchDone {
         id: u64,
     },
-    /// The answer to the request `id` of what a link or a number in the text
-    /// refers to: the place, None if it is not certain where a number leads,
-    /// and what is there, None if that is nothing in particular.
+    /// The answer to the request `id` of what something refers to: the place,
+    /// None if there is none or it is not certain which, and what is there,
+    /// None if that is nothing in particular.
     Refer {
         id: u64,
         to: Option<outline::Target>,
@@ -843,12 +859,10 @@ struct WorkerState {
     /// file is watched, as LaTeX may not have written it yet, and the first
     /// version that opens is shown.
     pending: Option<u64>,
-    /// The link asked about last: the number of the request, where it leads
-    /// to, the name of the place and the words of the link.
-    refer: Option<(u64, outline::Target, String, String)>,
-    /// The number asked about last: the request, the page it is on, and what
-    /// it says.
-    mention: Option<(u64, usize, Mention)>,
+    /// What the pointer rests on, with the number of the request.
+    refer: Option<(u64, Question)>,
+    /// What is to be found again.
+    again: VecDeque<(u64, Question)>,
     /// What the pages have that can be mentioned, as far as they have been
     /// looked through, and all of it once that is done. Empty until the first
     /// number is asked about.
@@ -891,6 +905,34 @@ impl WorkerState {
         }
     }
 
+    /// The answer to what is asked first, if it can be given already.
+    fn answer(&mut self) -> Option<Reply> {
+        let is_again = self.refer.is_none();
+        let (_, what) = self.refer.as_ref().or(self.again.front())?;
+        if let Question::Mention { .. } = what {
+            // A page at a time, and a tile after each.
+            self.look_through_a_page();
+            self.index.as_ref()?;
+        }
+        let (id, what) = self.refer.take().or_else(|| self.again.pop_front())?;
+        let (_, renderer) = self.current.as_ref()?;
+        let (to, found) = match what {
+            Question::Link { to, name, text } => {
+                let to = match is_again && !name.is_empty() {
+                    true => renderer.place(&name),
+                    false => Some(to),
+                };
+                (to, to.and_then(|to| renderer.refer(to, &name, &text)))
+            }
+            Question::Mention { page, mention } => {
+                let place = self.index.as_ref()?.find(page, &mention);
+                let found = place.and_then(|place| renderer.mentioned(place, &mention));
+                found.unzip()
+            }
+        };
+        Some(Reply::Refer { id, to, found })
+    }
+
     /// Makes `renderer`, opened from `bytes`, the current document, forgets
     /// the old one's work and has the file thread watch the new one's file.
     fn switch_to(
@@ -905,7 +947,7 @@ impl WorkerState {
         self.unconfirmed.clear();
         self.failed.clear();
         self.refer = None;
-        self.mention = None;
+        self.again.clear();
         self.marks.clear();
         self.index = None;
         self.contents.clear();
@@ -938,7 +980,7 @@ fn worker_main(
         ids,
         pending: None,
         refer: None,
-        mention: None,
+        again: VecDeque::new(),
         marks: Vec::new(),
         index: None,
         contents: Vec::new(),
@@ -948,7 +990,7 @@ fn worker_main(
         // Block only when there is nothing to render or to look for.
         let idle = st.queue.is_empty()
             && st.refer.is_none()
-            && st.mention.is_none()
+            && st.again.is_empty()
             && !st.is_indexing()
             && st.contents.is_empty()
             && st.search.is_none();
@@ -969,26 +1011,13 @@ fn worker_main(
         // What the reader points at is quick, and waited for. Then tiles,
         // then what can be pointed at: a search goes on while nothing else
         // is waiting.
-        if let (Some((id, to, name, text)), Some((_, renderer))) = (st.refer.take(), &st.current) {
-            let found = renderer.refer(to, &name, &text);
-            let to = Some(to);
-            if tx.send(Reply::Refer { id, to, found }).is_err() {
+        if let Some(reply) = st.answer() {
+            if tx.send(reply).is_err() {
                 return;
             }
             home.wake();
             // The reader may have gone on since.
             continue;
-        }
-        if st.mention.is_some() {
-            // A page at a time, and a tile after each.
-            st.look_through_a_page();
-            if st.index.is_some() {
-                if !answer_mention(&mut st, &tx) {
-                    return;
-                }
-                home.wake();
-                continue;
-            }
         }
         let Some(key) = st.queue.pop_front() else {
             let sent = if !st.contents.is_empty() {
@@ -1039,20 +1068,6 @@ fn worker_main(
             }
         }
     }
-}
-
-/// Answers what the number asked about refers to, all pages being looked
-/// through. Returns false if the GUI is gone.
-fn answer_mention(st: &mut WorkerState, tx: &Sender<Reply>) -> bool {
-    let (Some((id, page, mention)), Some(index), Some((_, renderer))) =
-        (st.mention.take(), &st.index, &st.current)
-    else {
-        return true;
-    };
-    let place = index.find(page, &mention);
-    let found = place.and_then(|place| renderer.mentioned(place, &mention));
-    let (to, found) = found.unzip();
-    tx.send(Reply::Refer { id, to, found }).is_ok()
 }
 
 /// Sends the text of the page asked for last. Returns false if the GUI is
@@ -1123,27 +1138,14 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
                 found: 0,
             });
         }
-        Request::Refer {
-            doc,
-            id,
-            to,
-            name,
-            text,
-        } => {
+        Request::Refer { doc, id, what } => {
             if st.current.as_ref().is_some_and(|(d, _)| *d == doc) {
-                st.refer = Some((id, to, name, text));
-                st.mention = None;
+                st.refer = Some((id, what));
             }
         }
-        Request::Mention {
-            doc,
-            id,
-            page,
-            mention,
-        } => {
+        Request::ReferAgain { doc, id, what } => {
             if st.current.as_ref().is_some_and(|(d, _)| *d == doc) {
-                st.mention = Some((id, page, mention));
-                st.refer = None;
+                st.again.push_back((id, what));
             }
         }
         // The file thread reads the file and answers with `Loaded`.
@@ -1254,7 +1256,7 @@ fn handle_loaded(st: &mut WorkerState, loaded: Loaded, tx: &Sender<Reply>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::tiles::{TILE, page_px, scale_key, tile_rect, tiles_in};
     use std::path::Path;
@@ -1773,7 +1775,8 @@ mod tests {
         Renderer::open_bytes(small_file(pages).as_bytes()).expect("open")
     }
 
-    fn small_file(pages: &[(&str, &str)]) -> String {
+    /// The file of one.
+    pub fn small_file(pages: &[(&str, &str)]) -> String {
         let mut pdf = String::from("%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n");
         let kids: String = (0..pages.len())
             .map(|i| format!("{} 0 R ", 10 + 2 * i))
@@ -1814,13 +1817,12 @@ mod tests {
         wait_for(&w, 10.0, opened).expect("opened");
         let mark = |id: u64, text: &str| {
             let (x, y) = (Some(100.0), Some(135.0));
-            w.send(Request::Refer {
-                doc,
-                id,
+            let what = Question::Link {
                 to: outline::Target { page: 0, x, y },
                 name: "figure.caption.1".into(),
                 text: text.into(),
-            });
+            };
+            w.send(Request::Refer { doc, id, what });
             let found = wait_for(&w, 10.0, |r| match r {
                 Reply::Refer { id: i, found, .. } if i == id => Some(found),
                 _ => None,

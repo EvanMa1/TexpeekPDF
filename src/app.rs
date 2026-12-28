@@ -1785,7 +1785,7 @@ impl Core {
             platform::veil(handle, true);
         }
         self.turn_to(w);
-        for tab in &self.windows[w].tabs {
+        for tab in &mut self.windows[w].tabs {
             tab.move_to_window(&self.sh);
         }
         if let Some(at) = self.under_pointer(w, &ctx) {
@@ -2923,10 +2923,6 @@ mod tests {
             w.frame(vec![pointer(at.x, at.y)]);
             at
         };
-        let sleep = |w: &mut Window, ms: u64| {
-            let end = Instant::now() + Duration::from_millis(ms);
-            w.until(|_| Instant::now() > end);
-        };
         for (words, page) in [
             ("over dogs [1]", 1),
             ("measured before [2, 3", 1),
@@ -2973,6 +2969,261 @@ mod tests {
         rest(&mut w, "over dogs [1]");
         w.until(|app| app.tabs[0].card_shown().is_some());
         assert_eq!(w.tab().card_page(), Some(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The button at the foot of a card.
+    fn button_of(card: Rect) -> egui::Pos2 {
+        card.right_bottom() - vec2(14.0, 12.0)
+    }
+
+    fn click_at(w: &mut Window, at: egui::Pos2) {
+        w.frame(vec![pointer(at.x, at.y)]);
+        w.wait(2);
+        w.frame(vec![press(at, true)]);
+        w.frame(vec![press(at, false)]);
+        w.wait(2);
+    }
+
+    /// Where the pinned cards are.
+    fn pins(w: &Window) -> Vec<Rect> {
+        let pins = w.app.tabs[w.app.active].pins().iter();
+        pins.map(|p| p.on_screen().expect("on screen")).collect()
+    }
+
+    /// Pins the card of the link called `name`.
+    fn pin(w: &mut Window, name: &str) -> Rect {
+        let (_, card) = card_of(w, name);
+        click_at(w, button_of(card));
+        assert!(w.app.tabs[0].card_shown().is_none());
+        *pins(w).last().unwrap()
+    }
+
+    /// Draws frames for a while.
+    fn sleep(w: &mut Window, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        w.until(|_| Instant::now() > end);
+    }
+
+    /// It stays where it is whatever the pages do, until it is closed.
+    #[test]
+    fn a_card_is_pinned() {
+        let mut w = opened("refs.pdf");
+        w.until(|app| app.tabs[0].link_to(0, "table.3").is_some());
+        let link = w.on_pages(w.tab().link_to(0, "table.3").unwrap());
+        let card = pin(&mut w, "table.3");
+        let view = Rect::from_min_size(w.on_pages(vec2(0.0, 0.0)), w.tab().view_size());
+        assert!(view.contains_rect(card), "{card:?}");
+        assert!(!card.contains(link));
+        w.frame(vec![pointer(3.0, 490.0)]);
+        sleep(&mut w, 500);
+        assert_eq!(pins(&w), [card]);
+        // Scrolled, zoomed, and with the key that closes other cards.
+        w.frame(vec![wheel(-300.0, Modifiers::NONE)]);
+        w.wait(30);
+        w.frame(vec![wheel(-20.0, Modifiers::COMMAND)]);
+        w.key(Modifiers::NONE, Key::Escape);
+        w.wait(30);
+        assert!(w.tab().place().y > 0.0 && w.tab().fixed_zoom().is_some());
+        assert_eq!(pins(&w), [card]);
+
+        // On it, the wheel is for the page in it, and nothing for the pages.
+        let shown = |w: &Window| w.tab().pins()[0].shows();
+        let (place, zoom, before) = (w.tab().place(), w.tab().fixed_zoom(), shown(&w));
+        let inside = card.center() - vec2(0.0, 12.0);
+        w.frame(vec![pointer(inside.x, inside.y)]);
+        w.frame(vec![wheel(-100.0, Modifiers::NONE)]);
+        w.wait(30);
+        w.frame(vec![wheel(-20.0, Modifiers::COMMAND)]);
+        w.wait(30);
+        assert!(shown(&w).2.y > before.2.y + 50.0, "{:?}", shown(&w));
+        w.frame(vec![press(inside, true)]);
+        for i in 1..=5 {
+            w.frame(vec![pointer(
+                inside.x - 9.0 * i as f32,
+                inside.y + 30.0 * i as f32,
+            )]);
+        }
+        let end = inside + vec2(-45.0, 150.0);
+        w.frame(vec![press(end, false)]);
+        w.wait(90);
+        w.clicks(inside, 2, 100);
+        assert!(!w.tab().has_selection());
+        assert_eq!(w.tab().sources_asked, 0);
+        assert_eq!((w.tab().place(), w.tab().fixed_zoom()), (place, zoom));
+        assert_eq!(pins(&w), [card]);
+
+        // It is moved by its foot, and stays in the view.
+        for (by, is_out) in [(vec2(-60.0, 80.0), false), (vec2(-2000.0, 2000.0), true)] {
+            let was = pins(&w)[0];
+            let foot = was.left_bottom() + vec2(60.0, -12.0);
+            w.frame(vec![pointer(foot.x, foot.y)]);
+            w.frame(vec![press(foot, true)]);
+            for i in 1..=4 {
+                let at = foot + by * (i as f32 / 4.0);
+                w.frame(vec![pointer(at.x, at.y)]);
+            }
+            w.frame(vec![press(foot + by, false)]);
+            w.wait(2);
+            let is = pins(&w)[0];
+            assert!(view.contains_rect(is), "{is:?}");
+            assert!(
+                is_out || (is.min - was.min - by).length() < 1.0,
+                "{was:?} {is:?}"
+            );
+        }
+        // Also in a smaller window.
+        w.size = vec2(300.0, 260.0);
+        w.wait(3);
+        let view = Rect::from_min_size(w.on_pages(vec2(0.0, 0.0)), w.tab().view_size());
+        assert!(view.contains_rect(pins(&w)[0]), "{:?}", pins(&w));
+
+        let close = button_of(pins(&w)[0]);
+        click_at(&mut w, close);
+        assert!(w.tab().pins().is_empty());
+        assert_eq!(w.tab().sources_asked, 0);
+    }
+
+    #[test]
+    fn several_cards_are_pinned() {
+        let mut w = opened("refs.pdf");
+        w.size = vec2(1000.0, 900.0);
+        w.wait(3);
+        let first = pin(&mut w, "table.3");
+        let second = pin(&mut w, "figure.5");
+        assert_eq!(pins(&w), [first, second]);
+        assert!(!first.intersects(second), "{first:?} {second:?}");
+        // The same one is not there twice.
+        pin(&mut w, "table.3");
+        assert_eq!(w.tab().pins().len(), 2);
+
+        // They make way for the search bar, and are back after it.
+        let before = pins(&w);
+        w.key(Modifiers::COMMAND, Key::F);
+        w.wait(3);
+        let top = w.on_pages(vec2(0.0, 0.0)).y;
+        let now = pins(&w);
+        assert!(now.iter().all(|r| r.top() >= top + 52.0), "{now:?}");
+        assert!(!now[0].intersects(now[1]), "{now:?}");
+        w.key(Modifiers::NONE, Key::Escape);
+        w.wait(3);
+        assert_eq!(pins(&w), before);
+
+        // The pages in them get the color of the others.
+        w.key(Modifiers::COMMAND, Key::I);
+        w.until(|app| app.tabs[0].pins().iter().all(|p| p.is_dark()));
+
+        // They are there again after another tab.
+        w.open(&fixture("links.pdf"));
+        w.until(|app| app.active == 1 && app.tabs[1].is_ready());
+        w.wait(3);
+        assert!(w.tab().pins().is_empty());
+        w.key(Modifiers::CTRL, Key::Tab);
+        w.wait(3);
+        assert_eq!(w.app.active, 0);
+        assert_eq!(pins(&w), before);
+    }
+
+    /// A pinned card shows what it is about in the new version of the file,
+    /// wherever that is, and goes if it is not there any more.
+    #[test]
+    fn a_pinned_card_follows_the_file() {
+        let dir = folder("pinned", &["other.pdf"]);
+        let pdf = dir.join("refs.pdf");
+        std::fs::copy(fixture("refs.pdf"), &pdf).unwrap();
+        let mut w = Window::new(Message::Open { pdf: pdf.clone() });
+        w.until(shows(&pdf));
+        w.wait(3);
+        w.until(|app| app.tabs[0].knows_page(0));
+        pin(&mut w, "table.3");
+        let card = pin(&mut w, "figure.5");
+        let scrolled = card.center() - vec2(0.0, 12.0);
+        w.frame(vec![pointer(scrolled.x, scrolled.y)]);
+        w.frame(vec![wheel(-40.0, Modifiers::NONE)]);
+        w.wait(30);
+        let shown = |w: &Window| -> Vec<_> { w.tab().pins().iter().map(|p| p.shows()).collect() };
+        let before = shown(&w);
+        assert!(before[1].2.y > 0.0);
+
+        let bytes = std::fs::read(&pdf).unwrap();
+        let write = |w: &mut Window, bytes: &[u8]| {
+            let old = w.tab().docs().next().unwrap();
+            std::fs::write(&pdf, bytes).unwrap();
+            w.until(|app| app.tabs[0].docs().next() != Some(old));
+            old
+        };
+        let old = write(&mut w, &[&bytes[..], b"\n"].concat());
+        // Until the new pages are drawn, the old ones stay.
+        assert!(w.tab().docs().any(|d| d == old));
+        w.until(|app| app.tabs[0].docs().all(|d| d != old));
+        let after = shown(&w);
+        for (was, is) in before.iter().zip(&after) {
+            assert_eq!((was.1, was.2), (is.1, is.2));
+            assert_ne!(was.0, is.0);
+        }
+        assert_eq!(after.len(), 2);
+
+        // In another tab, too, the file goes on.
+        w.open(&fixture("links.pdf"));
+        w.until(|app| app.active == 1 && app.tabs[1].is_ready());
+        let old = w.app.tabs[0].docs().next().unwrap();
+        std::fs::write(&pdf, &bytes).unwrap();
+        w.until(|app| app.tabs[0].docs().next() != Some(old));
+        w.key(Modifiers::CTRL, Key::Tab);
+        w.until(|app| app.tabs[0].docs().all(|d| d != old));
+        assert_eq!(shown(&w).len(), 2);
+        assert_eq!(shown(&w)[1].2, before[1].2);
+
+        // Nothing of the kind is in this one.
+        let old = write(&mut w, &std::fs::read(fixture("links.pdf")).unwrap());
+        w.until(|app| app.tabs[0].pins().is_empty());
+        w.until(|app| app.tabs[0].docs().all(|d| d != old));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The same where there are no links, with the equation on another page
+    /// in the new version.
+    #[test]
+    fn a_pinned_equation_is_found_again() {
+        let words = "The quick brown fox jumps over the lazy dog, and then again, and so on";
+        let body = |from: f32, n: usize| -> String {
+            let line = |i: usize| {
+                let y = from - 14.0 * i as f32;
+                format!("1 0 0 1 100 {y} Tm ({words}) Tj ")
+            };
+            (0..n).map(line).collect()
+        };
+        let equation = "1 0 0 1 250 600 Tm (E = m c + 2 a) Tj 1 0 0 1 480 600 Tm (\\(1\\)) Tj ";
+        let mention = "1 0 0 1 100 700 Tm (As is shown in \\(1\\), the fox is quick.) Tj ";
+        let page = |parts: &[&str]| format!("BT /F 10 Tf {} ET", parts.concat());
+        let (above, below) = (body(680.0, 4), body(570.0, 6));
+        let with = page(&[mention, &above, equation, &below]);
+        let first = page(&[mention, &above, &below]);
+        let second = page(&[&above, equation, &below]);
+        let file = |pages: &[&str]| {
+            let pages: Vec<_> = pages
+                .iter()
+                .map(|p| ("/MediaBox[0 0 600 800]", *p))
+                .collect();
+            crate::render::tests::small_file(&pages)
+        };
+        let dir = folder("pinned-equation", &["other.pdf"]);
+        let pdf = dir.join("paper.pdf");
+        std::fs::write(&pdf, file(&[&with])).unwrap();
+        let mut w = Window::new(Message::Open { pdf: pdf.clone() });
+        w.until(shows(&pdf));
+        w.until(|app| app.tabs[0].knows_page(0) && !app.tabs[0].waits());
+        let at = w.on_pages(w.tab().end_of_words(0, "shown in (1)").unwrap());
+        w.frame(vec![pointer(at.x, at.y)]);
+        w.until(|app| app.tabs[0].card_shown().is_some());
+        w.wait(3);
+        let card = w.tab().card_shown().unwrap();
+        click_at(&mut w, button_of(card));
+        assert_eq!(w.tab().pins()[0].shows().1, 0);
+        std::fs::write(&pdf, file(&[&first, &second])).unwrap();
+        w.until(|app| app.tabs[0].pins()[0].shows().1 == 1);
+        std::fs::write(&pdf, file(&[&first, &first])).unwrap();
+        w.until(|app| app.tabs[0].pins().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4664,6 +4915,36 @@ mod tests {
         assert!(told(id).contains(&ViewportCommand::Focus));
         assert_eq!(w.app.windows[1].active, 0);
         assert!(has(&w.app, 0, &[&a, &d]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pinned cards of a tab go with it to its new window.
+    #[test]
+    fn pinned_cards_go_with_their_tab() {
+        let dir = folder("pinned-out", &["a.pdf"]);
+        let refs = dir.join("refs.pdf");
+        std::fs::copy(fixture("refs.pdf"), &refs).unwrap();
+        let mut w = Window::with(&[refs, dir.join("a.pdf")]);
+        let card = pin(&mut w, "table.3");
+        let id = w.take_out(0);
+        w.until_all(|app| !app.windows[1].tabs[0].waits());
+        for _ in 0..3 {
+            w.frame_of(id, Vec::new());
+        }
+        let pins = |w: &Window, i: usize| -> Vec<Rect> {
+            let pins = w.app.windows[i].tabs[0].pins().iter();
+            pins.filter_map(|p| p.on_screen()).collect()
+        };
+        assert_eq!(pins(&w, 1), [card]);
+        assert!(pins(&w, 0).is_empty());
+        // It is closed there.
+        let at = button_of(card);
+        w.frame_of(id, vec![Event::PointerMoved(at)]);
+        w.frame_of(id, Vec::new());
+        w.frame_of(id, vec![press(at, true)]);
+        w.frame_of(id, vec![press(at, false)]);
+        w.frame_of(id, Vec::new());
+        assert!(pins(&w, 1).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

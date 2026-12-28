@@ -29,6 +29,8 @@ The installer and the program are not digitally signed. If the browser warns tha
 
 When the pointer rests on a link inside the document (the number of an equation, figure, table, theorem, section or citation), a card shows what the link refers to. Move the pointer into the card to scroll it.
 
+The pin at the lower right of a card keeps the card in a corner of the page view while the pages are scrolled or zoomed. Several cards can be pinned. Drag the bottom bar of a pinned card to move it, click × to close it. When the PDF changes, the card shows the new content.
+
 A click on the link jumps to its target. The side buttons of the mouse, or `Alt+←` and `Alt+→`, go back and forward.
 
 <p align="center"><img src="docs/media/preview.gif" alt="Previews of a theorem, an equation and a figure, then a jump and the way back" width="830"></p>

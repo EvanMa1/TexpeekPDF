@@ -5,6 +5,7 @@
 //! without a link (see [`crate::mention`]).
 
 use super::*;
+use crate::render::Question;
 
 /// How long the pointer rests on a link before what it leads to is shown.
 const DELAY: Duration = Duration::from_millis(350);
@@ -15,16 +16,16 @@ const GRACE: Duration = Duration::from_millis(300);
 const DRAWN: Duration = Duration::from_millis(150);
 
 /// The line below the page that says which one it is.
-const FOOT: f32 = 24.0;
+pub(super) const FOOT: f32 = 24.0;
 /// Between the border of the card and the page in it, so that its corners
 /// can be round.
-const PAD: f32 = 4.0;
+pub(super) const PAD: f32 = 4.0;
 /// Between the card and its link, and the edges of the view.
-const GAP: f32 = 6.0;
-const EDGE: f32 = 8.0;
+pub(super) const GAP: f32 = 6.0;
+pub(super) const EDGE: f32 = 8.0;
 /// The size of the page in the card: at least this, and not wider than that.
 const SMALLEST: Vec2 = vec2(160.0, 44.0);
-const WIDEST: f32 = 760.0;
+pub(super) const WIDEST: f32 = 760.0;
 /// The margin around what is shown of a page, in points.
 const MARGIN: Vec2 = vec2(10.0, 2.0);
 
@@ -32,6 +33,8 @@ const MARGIN: Vec2 = vec2(10.0, 2.0);
 pub struct Preview {
     pub id: u64,
     pub source: Source,
+    /// What was asked.
+    what: Question,
     /// The place it leads to. That of a number in the text is not known at
     /// first, and may not be known at all: there is no card then.
     target: Option<outline::Target>,
@@ -152,20 +155,20 @@ impl Card {
 
 /// How much of a page a card shows, and which part.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Framing {
+pub(super) struct Framing {
     /// Of the part of the page that is shown, on screen.
-    size: Vec2,
+    pub size: Vec2,
     /// Logical pixels per point.
-    scale: f32,
+    pub scale: f32,
     /// How far the page is scrolled at first.
-    offset: Vec2,
+    pub offset: Vec2,
 }
 
 impl Framing {
     /// Frames what is `found` at `target` on a page of `page` points, in at
     /// most `room`; `zoom` is that of the pages. What is found is in the
     /// middle, unless that is too close to the edge of the page.
-    fn new(
+    pub fn new(
         page: Vec2,
         target: &outline::Target,
         found: Option<&refer::Found>,
@@ -255,9 +258,13 @@ impl Framing {
 }
 
 impl Tab {
-    /// Whether there is the card of a link at `p`: it is not the pages the
+    /// Whether there is a card at `p`, pinned or not: it is not the pages the
     /// wheel is for there.
     pub(super) fn is_on_card(&self, p: Pos2) -> bool {
+        self.is_on_preview(p) || self.pins.iter().any(|c| c.is_on(p))
+    }
+
+    fn is_on_preview(&self, p: Pos2) -> bool {
         self.preview.as_ref().is_some_and(|c| c.is_on(p))
     }
 
@@ -297,8 +304,8 @@ impl Tab {
         let ctx = &sh.ctx.clone();
         let (pointer, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin()));
         // Its scroll bars can be dragged.
-        let on_card = pointer.is_some_and(|p| self.is_on_card(p))
-            || pressed.is_some_and(|p| self.is_on_card(p));
+        let on_card = pointer.is_some_and(|p| self.is_on_preview(p))
+            || pressed.is_some_and(|p| self.is_on_preview(p));
         let busy = busy && !on_card;
         // Clear of the search bar, which the card would lie on.
         let mut view = view;
@@ -400,7 +407,7 @@ impl Tab {
             return;
         };
         let id = self.next_id();
-        let (request, target) = match &source {
+        let (what, target) = match &source {
             Source::Link((page, i)) => {
                 let Some(l) = self.links.get(page).and_then(|l| l.get(*i)) else {
                     return;
@@ -418,29 +425,23 @@ impl Tab {
                 let Some(content) = self.pages.get(page) else {
                     return;
                 };
-                let request = Request::Refer {
-                    doc,
-                    id,
-                    to,
-                    name: l.name.clone(),
-                    text: content.words_in(l.rect),
-                };
-                (request, Some(to))
+                let (name, text) = (l.name.clone(), content.words_in(l.rect));
+                (Question::Link { to, name, text }, Some(to))
             }
             Source::Mention(page, mention) => {
-                let request = Request::Mention {
-                    doc,
-                    id,
-                    page: *page,
-                    mention: mention.clone(),
-                };
-                (request, None)
+                let (page, mention) = (*page, mention.clone());
+                (Question::Mention { page, mention }, None)
             }
         };
-        self.worker.send(request);
+        self.worker.send(Request::Refer {
+            doc,
+            id,
+            what: what.clone(),
+        });
         self.preview = Some(Preview {
             id,
             source,
+            what,
             target,
             found: None,
             card: None,
@@ -508,83 +509,143 @@ impl Tab {
             p.shown = true;
         }
 
-        let paper_color = rgb(look.paper);
-        let round = |top: u8, bottom: u8| egui::CornerRadius {
-            nw: top,
-            ne: top,
-            sw: bottom,
-            se: bottom,
-        };
         let area = egui::Area::new(egui::Id::unique(("link-preview", p.id)))
             .order(egui::Order::Tooltip)
             .constrain(false)
             .sense(Sense::hover())
             .fixed_pos(card.rect.min);
-        let response = area.show(ctx, |ui| {
-            // It takes the presses: with a card that only senses the pointer
-            // over it, those near its edge would be for the pages below.
-            let sense = Sense::CLICK | Sense::DRAG;
-            let (rect, response) = ui.allocate_exact_size(card.rect.size(), sense);
-            let painter = ui.painter().clone();
-            painter.add(chrome.card_shadow().as_shape(rect, 8));
-            painter.rect_filled(rect, 8, paper_color);
-            let (top, foot) = rect.split_top_bottom_at_y(rect.bottom() - FOOT);
-            painter.rect_filled(foot, round(0, 8), chrome.bar);
-            let line = Stroke::new(1.0, chrome.line);
-            painter.hline(foot.x_range(), foot.top(), line);
-            painter.rect_stroke(rect, 8, line, egui::StrokeKind::Inside);
-            painter.text(
-                foot.left_center() + vec2(10.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("Page {}", target.page + 1),
-                egui::FontId::proportional(11.0),
-                chrome.text2,
-            );
-
-            let window = Rect::from_min_max(top.min + Vec2::splat(PAD), top.max - vec2(PAD, 0.0));
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(window));
-            color_scroll_bars(&mut ui, chrome.thumb(paper_color));
-            let mut pages = egui::ScrollArea::both().auto_shrink(false).id_salt("page");
-            // The first frame only finds out how large the card is.
-            if p.frames < 2 {
-                p.frames += 1;
-                pages = pages.scroll_offset(card.frame.offset);
-            }
-            let output = pages.show_viewport(&mut ui, |ui, visible| {
-                let page = paper * card.frame.scale;
-                let (rect, _) = ui.allocate_exact_size(page, Sense::hover());
-                pane.paint(ui.painter(), rect.min, visible);
-                pane.missing(visible)
-            });
-            #[cfg(test)]
-            (p.offset = output.state.clamped_offset());
-            (output.inner, response.clicked())
+        // The first frame only finds out how large the card is.
+        let offset = (p.frames < 2).then_some(card.frame.offset);
+        p.frames = (p.frames + 1).min(2);
+        let drawn = area.show(ctx, |ui| {
+            draw_card(ui, chrome, card.rect, &mut pane, offset, false)
         });
-        let (missing, clicked) = response.inner;
-        if clicked {
+        let drawn = drawn.inner;
+        #[cfg(test)]
+        (p.offset = drawn.offset);
+        if drawn.button {
+            let what = p.what.clone();
+            self.pin(what, (target, found), lay.zoom, link, view);
+        }
+        if drawn.button || drawn.clicked {
             // The second click of two is not for the pages either.
             self.clicked = Clicked::Elsewhere;
             self.close_card();
             ctx.request_repaint();
         }
-        missing
+        drawn.missing
+    }
+}
+
+/// What came of drawing a card.
+pub(super) struct Drawn {
+    /// The tiles that are still to be drawn for it.
+    pub missing: Vec<TileKey>,
+    /// How far the page in it is scrolled.
+    pub offset: Vec2,
+    /// It was clicked, or its button was.
+    pub clicked: bool,
+    pub button: bool,
+    /// How far it was dragged.
+    pub moved: Option<Vec2>,
+}
+
+/// Draws a card at `rect` with the page `pane` in it, scrolled to `offset`
+/// if there is one. At its foot is a button: one to pin it, or to close it if
+/// it `is_pinned`, and it can be dragged there then.
+pub(super) fn draw_card(
+    ui: &mut egui::Ui,
+    chrome: &Chrome,
+    rect: Rect,
+    pane: &mut Pane,
+    offset: Option<Vec2>,
+    is_pinned: bool,
+) -> Drawn {
+    let paper_color = rgb(pane.look.paper);
+    let round = |top: u8, bottom: u8| egui::CornerRadius {
+        nw: top,
+        ne: top,
+        sw: bottom,
+        se: bottom,
+    };
+    // It takes the presses: with a card that only senses the pointer over it,
+    // those near its edge would be for the pages below.
+    let sense = Sense::CLICK | Sense::DRAG;
+    let (rect, response) = ui.allocate_exact_size(rect.size(), sense);
+    let painter = ui.painter().clone();
+    painter.add(chrome.card_shadow().as_shape(rect, 8));
+    painter.rect_filled(rect, 8, paper_color);
+    let (top, foot) = rect.split_top_bottom_at_y(rect.bottom() - FOOT);
+    painter.rect_filled(foot, round(0, 8), chrome.bar);
+    let line = Stroke::new(1.0, chrome.line);
+    painter.hline(foot.x_range(), foot.top(), line);
+    painter.rect_stroke(rect, 8, line, egui::StrokeKind::Inside);
+    painter.text(
+        foot.left_center() + vec2(10.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        format!("Page {}", pane.page + 1),
+        egui::FontId::proportional(11.0),
+        chrome.text2,
+    );
+    let mut moved = None;
+    if is_pinned {
+        let bar = ui.interact(foot, response.id.with("foot"), Sense::drag());
+        if bar.dragged() {
+            ui.set_cursor_icon(egui::CursorIcon::Grabbing);
+            moved = Some(bar.drag_delta());
+        } else if bar.hovered() {
+            ui.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+    let corner = Rect::from_center_size(
+        foot.right_center() - vec2(4.0 + 10.0, 0.0),
+        Vec2::splat(20.0),
+    );
+    let (icon, tip) = match is_pinned {
+        true => (Icon::Close, "Close"),
+        false => (Icon::Pin, "Pin: keep this card beside the text"),
+    };
+    let button = IconButton::new(chrome, icon, tip).tiny();
+    let button = button.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(corner)));
+
+    let window = Rect::from_min_max(top.min + Vec2::splat(PAD), top.max - vec2(PAD, 0.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(window));
+    color_scroll_bars(&mut ui, chrome.thumb(paper_color));
+    // A card can be lower than such an area is by itself.
+    let pages = egui::ScrollArea::both().auto_shrink(false).id_salt("page");
+    let mut pages = pages.min_scrolled_height(0.0).min_scrolled_width(0.0);
+    if let Some(offset) = offset {
+        pages = pages.scroll_offset(offset);
+    }
+    let output = pages.show_viewport(&mut ui, |ui, visible| {
+        let page = vec2(pane.size.w, pane.size.h) * pane.scale;
+        let (rect, _) = ui.allocate_exact_size(page, Sense::hover());
+        pane.paint(ui.painter(), rect.min, visible);
+        pane.missing(visible)
+    });
+    Drawn {
+        missing: output.inner,
+        offset: output.state.clamped_offset(),
+        clicked: response.clicked(),
+        button: button.clicked(),
+        moved,
     }
 }
 
 /// The page in a card.
-struct Pane<'a> {
-    cache: &'a mut TileCache<egui::TextureHandle>,
-    frame: u64,
-    doc: u64,
-    page: usize,
-    size: PageSize,
+pub(super) struct Pane<'a> {
+    pub cache: &'a mut TileCache<egui::TextureHandle>,
+    pub frame: u64,
+    pub doc: u64,
+    pub page: usize,
+    pub size: PageSize,
     /// Logical pixels per point.
-    scale: f32,
+    pub scale: f32,
     /// Device pixels per logical pixel.
-    ppp: f32,
-    look: Look,
+    pub ppp: f32,
+    pub look: Look,
     /// What to mark, in points.
-    mark: Option<Rect>,
+    pub mark: Option<Rect>,
 }
 
 impl Pane<'_> {
@@ -611,7 +672,7 @@ impl Pane<'_> {
 
     /// The tiles of the part `visible` of the page, in logical pixels, that
     /// are not there yet.
-    fn missing(&self, visible: Rect) -> Vec<TileKey> {
+    pub fn missing(&self, visible: Rect) -> Vec<TileKey> {
         self.tiles(visible)
             .filter(|k| !self.cache.contains(k))
             .collect()

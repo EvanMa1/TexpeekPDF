@@ -29,6 +29,7 @@ use crate::synctex::{self, PageTransform, Query};
 use crate::text::{self, Link, LinkTo, PageContent, Selection};
 use crate::tiles::{self, PxRect, TileKey};
 
+mod pins;
 mod preview;
 
 /// Distance scrolled by one arrow-key press, in logical pixels.
@@ -414,6 +415,8 @@ pub struct Tab {
     quiet: Option<Source>,
     /// Whether the pointer was on a card in the last frame.
     was_on_card: bool,
+    /// The cards that stay.
+    pins: Vec<pins::Pin>,
     /// What the last click was on.
     clicked: Clicked,
     /// The last click, until it is known whether it was on a link.
@@ -485,6 +488,7 @@ impl Tab {
             preview: None,
             quiet: None,
             was_on_card: false,
+            pins: Vec::new(),
             clicked: Clicked::Elsewhere,
             early: None,
             word: None,
@@ -499,12 +503,14 @@ impl Tab {
     /// The numbers of the document and of the versions of it before that
     /// are still used.
     pub fn docs(&self) -> impl Iterator<Item = u64> {
-        self.doc.iter().chain(&self.prev).map(|d| d.id)
+        let versions = self.doc.iter().chain(&self.prev).map(|d| d.id);
+        versions.chain(self.docs_of_pins())
     }
 
     /// The tab is in another window from now on: the one `sh` is about.
-    pub fn move_to_window(&self, sh: &Shared) {
+    pub fn move_to_window(&mut self, sh: &Shared) {
         self.home.move_to(sh.window, sh.asleep.clone());
+        self.show_pins_anew();
     }
 
     /// The window the tab is in is not there yet, or not for long.
@@ -678,6 +684,11 @@ impl Tab {
         self.preview.as_ref().and_then(preview::Preview::page)
     }
 
+    #[cfg(test)]
+    pub fn pins(&self) -> &[pins::Pin] {
+        &self.pins
+    }
+
     /// How far the page in it is scrolled.
     #[cfg(test)]
     pub fn card_offset(&self) -> Option<Vec2> {
@@ -839,6 +850,7 @@ impl Tab {
         self.leaving = None;
         let same = self.pages_look.rendered_dark();
         self.held.take_if(|h| h.look.rendered_dark() != same);
+        self.show_pins_anew();
     }
 
     /// Asks for the source of a point of the page view (in content
@@ -1077,6 +1089,7 @@ impl Tab {
                     sh.cache.forget_docs(&gone);
                     self.doc = Some(Doc::new(doc, path, info));
                     self.forget_pages();
+                    self.pins.clear();
                     self.history.clear();
                     self.find.origin = restore
                         .as_ref()
@@ -1163,7 +1176,8 @@ impl Tab {
                     } else {
                         gone.push(old_doc.id);
                     }
-                    sh.cache.forget_docs(&gone);
+                    self.forget_docs(sh, &gone);
+                    self.find_pins_again();
                     if self
                         .error
                         .as_ref()
@@ -1256,6 +1270,8 @@ impl Tab {
                 Reply::Refer { id, to, found } => {
                     if let Some(p) = self.preview.as_mut().filter(|p| p.id == id) {
                         p.found(to, found);
+                    } else {
+                        self.found_again(sh, id, to, found);
                     }
                 }
             }
@@ -2578,7 +2594,8 @@ impl Tab {
             let lay = self.held.as_ref().map_or(&lay, |h| &h.lay);
             mark_on_bar(ui.painter(), under_bar, found, lay, view, canvas);
         }
-        let first = self.pointer(sh, chrome, &lay, &response, origin, output.inner_rect);
+        let mut first = self.pointer(sh, chrome, &lay, &response, origin, output.inner_rect);
+        first.extend(self.show_pins(sh, chrome, output.inner_rect));
         if !first.is_empty() {
             want.retain(|k| !first.contains(k));
             want.splice(..0, first);
@@ -2596,7 +2613,7 @@ impl Tab {
         if complete && !self.prev.is_empty() {
             // The reloaded version is fully drawn; the old ones are not needed.
             let gone: Vec<u64> = self.prev.drain(..).map(|d| d.id).collect();
-            sh.cache.forget_docs(&gone);
+            self.forget_docs(sh, &gone);
         }
         if want != self.last_want || !self.received.is_empty() {
             self.worker.send(Request::Want {

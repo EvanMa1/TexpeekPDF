@@ -280,6 +280,7 @@ pub enum Icon {
     Forward,
     Close,
     Menu,
+    Pin,
     /// The buttons of the window: to the taskbar, to the whole screen, and
     /// back from there. That to close it is `Close`.
     Minimize,
@@ -364,6 +365,18 @@ impl Icon {
                 Line(&[(2.5, 4.0), (13.5, 4.0)]),
                 Line(&[(2.5, 8.0), (13.5, 8.0)]),
                 Line(&[(2.5, 12.0), (13.5, 12.0)]),
+            ],
+            Icon::Pin => &[
+                Line(&[(5.0, 2.5), (11.0, 2.5)]),
+                Line(&[
+                    (6.0, 2.5),
+                    (6.0, 6.5),
+                    (4.0, 9.5),
+                    (12.0, 9.5),
+                    (10.0, 6.5),
+                    (10.0, 2.5),
+                ]),
+                Line(&[(8.0, 9.5), (8.0, 14.0)]),
             ],
             Icon::Minimize => &[Line(&[(3.0, 8.0), (13.0, 8.0)])],
             Icon::Maximize => &[Round(3.0, 3.0, 10.0, 10.0, 1.0)],
@@ -532,6 +545,13 @@ impl<'a> IconButton<'a> {
         self.base = base;
         self.size = 26.0;
         self.icon_size = 14.0;
+        self
+    }
+
+    /// One for the foot of a card.
+    pub fn tiny(mut self) -> Self {
+        self.size = 20.0;
+        self.icon_size = 13.0;
         self
     }
 
