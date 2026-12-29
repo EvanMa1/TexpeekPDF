@@ -30,8 +30,11 @@ use crate::synctex::{self, PageTransform, Query};
 use crate::text::{self, Link, LinkTo, PageContent, Selection};
 use crate::tiles::{self, PxRect, TileKey};
 
+pub mod overlay;
 mod pins;
 mod preview;
+
+use overlay::{OnPage, Over, Overlay};
 
 /// Distance scrolled by one arrow-key press, in logical pixels.
 const LINE_SCROLL: f32 = 48.0;
@@ -104,17 +107,20 @@ pub struct Doc {
     sizes: Vec<PageSize>,
     /// How SyncTeX positions map onto each page.
     sync: Vec<PageTransform>,
+    /// Where these begin in the coordinates of the PDF.
+    corners: Vec<(f32, f32)>,
     outline: Vec<outline::Entry>,
 }
 
 impl Doc {
-    fn new(id: u64, path: PathBuf, info: DocInfo) -> Doc {
+    pub fn new(id: u64, path: PathBuf, info: DocInfo) -> Doc {
         Doc {
             id,
             path,
             title: info.title,
             sizes: info.page_sizes,
             sync: info.sync,
+            corners: info.corners,
             outline: info.outline,
         }
     }
@@ -410,6 +416,9 @@ pub struct Tab {
     links: HashMap<usize, Vec<Link>>,
     pages: HashMap<usize, Arc<PageContent>>,
     pages_asked: HashSet<usize>,
+    /// What the pages of the document are called, if that was asked for: its
+    /// number, and the answer.
+    labels: Option<(u64, Vec<String>)>,
     selection: Option<Selection>,
     /// The selection is being dragged out.
     selecting: bool,
@@ -430,6 +439,9 @@ pub struct Tab {
     was_on_card: bool,
     /// The cards that stay.
     pins: Vec<pins::Pin>,
+    /// The mouse was for the program that shows the pages, not for them: see
+    /// [`Tab::ask_overlay`].
+    is_taken: bool,
     /// What the last click was on.
     clicked: Clicked,
     /// The last click, until it is known whether it was on a link.
@@ -492,6 +504,7 @@ impl Tab {
             links: HashMap::new(),
             pages: HashMap::new(),
             pages_asked: HashSet::new(),
+            labels: None,
             selection: None,
             selecting: false,
             drag_scrolls: false,
@@ -504,6 +517,7 @@ impl Tab {
             quiet: None,
             was_on_card: false,
             pins: Vec::new(),
+            is_taken: false,
             clicked: Clicked::Elsewhere,
             early: None,
             word: None,
@@ -578,8 +592,15 @@ impl Tab {
         }
     }
 
-    /// The toolbar, and below it the document.
-    pub fn ui(&mut self, sh: &mut Shared, ui: &mut egui::Ui, chrome: &Chrome) {
+    /// The toolbar, and below it the document, with what another program has
+    /// on its pages.
+    pub fn ui(
+        &mut self,
+        sh: &mut Shared,
+        ui: &mut egui::Ui,
+        chrome: &Chrome,
+        overlay: Option<&mut dyn Overlay>,
+    ) {
         let ctx = &sh.ctx.clone();
         egui::Panel::top("toolbar")
             .exact_size(TOOLBAR)
@@ -630,7 +651,7 @@ impl Tab {
         self.update_look(sh);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.document_view(sh, ui, chrome));
+            .show(ui, |ui| self.document_view(sh, ui, chrome, overlay));
     }
 
     /// Whether this is the tab of `path`.
@@ -730,12 +751,6 @@ impl Tab {
         self.selection.is_some()
     }
 
-    /// The text selected.
-    #[cfg(test)]
-    pub fn selected_text(&self) -> Option<String> {
-        self.selection?.text(&self.pages)
-    }
-
     /// Whether an error is reported.
     #[cfg(test)]
     pub fn has_error(&self) -> bool {
@@ -751,6 +766,19 @@ impl Tab {
         let lay = self.layout.as_ref()?;
         let corner = vec2(lay.pages[page].x, lay.pages[page].y) - self.scroll;
         Some(corner + at.to_vec2() * lay.zoom)
+    }
+
+    /// The text selected.
+    #[cfg(test)]
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection?.text(&self.pages)
+    }
+
+    /// The box around them, in points on the page.
+    #[cfg(test)]
+    pub fn rect_of(&self, page: usize, words: &str) -> Option<Rect> {
+        let found = text::find(&self.pages.get(&page)?.lines, words, 1);
+        found.first()?.first().copied()
     }
 
     /// Where the last letter of them is.
@@ -1294,6 +1322,11 @@ impl Tab {
                         if self.copy_pending {
                             self.copy_selection(ctx);
                         }
+                    }
+                }
+                Reply::Labels { doc, labels } => {
+                    if self.labels.as_ref().is_some_and(|(d, _)| *d == doc) {
+                        self.labels = Some((doc, labels));
                     }
                 }
                 Reply::Links { doc, page, links } => {
@@ -2421,7 +2454,13 @@ impl Tab {
     }
 
     /// The pages, and what is around them.
-    fn document_view(&mut self, sh: &mut Shared, ui: &mut egui::Ui, chrome: &Chrome) {
+    fn document_view(
+        &mut self,
+        sh: &mut Shared,
+        ui: &mut egui::Ui,
+        chrome: &Chrome,
+        mut overlay: Option<&mut dyn Overlay>,
+    ) {
         let view = ui.max_rect();
         let Some(doc) = self.doc.as_ref() else {
             ui.painter().rect_filled(view, 0.0, chrome.canvas);
@@ -2611,12 +2650,19 @@ impl Tab {
                 let old = h.pages(viewport, rect.min, ppp)?;
                 old.are_drawn(cache, frame, &h.broken).then_some(old)
             });
+            let doc = self.doc.as_ref();
+            let over = overlay.as_mut().zip(doc);
+            let over = over.map(|(overlay, doc)| Over {
+                overlay: &mut **overlay,
+                doc,
+            });
             match &old {
                 Some(old) => {
                     let marks = held_marks.as_ref().unwrap_or(&marks);
-                    paint_pages(painter, cache, frame, old, &StandIns::default(), marks);
+                    let none = StandIns::default();
+                    paint_pages(painter, cache, frame, old, &none, marks, over);
                 }
-                None => paint_pages(painter, cache, frame, &pages, &stand_ins, &marks),
+                None => paint_pages(painter, cache, frame, &pages, &stand_ins, &marks, over),
             }
             let hold = old.is_some();
             let want = wanted(cache, frame, &pages, hold);
@@ -2667,7 +2713,15 @@ impl Tab {
             let lay = self.held.as_ref().map_or(&lay, |h| &h.lay);
             mark_on_bar(ui.painter(), under_bar, found, lay, view, canvas);
         }
-        let mut first = self.pointer(sh, chrome, &lay, &response, origin, output.inner_rect);
+        let inner = output.inner_rect;
+        let taken = overlay.is_some_and(|o| self.ask_overlay(o, &lay, &response, origin));
+        let mut first = match taken {
+            true => {
+                let busy = ctx.input(|i| i.pointer.any_down()) || response.context_menu_opened();
+                self.preview(sh, chrome, &lay, None, busy, origin, inner)
+            }
+            false => self.pointer(sh, chrome, &lay, &response, origin, inner),
+        };
         first.extend(self.show_pins(sh, chrome, output.inner_rect));
         if !first.is_empty() {
             want.retain(|k| !first.contains(k));
@@ -3333,7 +3387,7 @@ struct Marks<'a> {
     accent: Color32,
 }
 
-/// Draws the visible pages.
+/// Draws the visible pages, with what another program has `over` them.
 fn paint_pages(
     painter: &egui::Painter,
     cache: &mut TileCache<egui::TextureHandle>,
@@ -3341,6 +3395,7 @@ fn paint_pages(
     pages: &Pages,
     stand_ins: &StandIns,
     marks: &Marks,
+    mut over: Option<Over>,
 ) {
     let &Pages {
         doc,
@@ -3429,6 +3484,21 @@ fn paint_pages(
                 painter.image(t.id(), rect, full_uv, tint);
                 drawn.push((t.id(), rect));
             }
+        }
+
+        if let Some(over) = &mut over
+            && let Some(space) = over.doc.space(i)
+        {
+            over.overlay.paint(&OnPage {
+                page: i,
+                space,
+                painter,
+                screen: geo.screen,
+                zoom: lay.zoom,
+                is_dark: look.dark,
+                look,
+                tiles: complete.then_some(&*drawn),
+            });
         }
 
         // A rectangle on this page, in points, on screen.

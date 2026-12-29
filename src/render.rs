@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use mupdf::device::NativeDevice;
-use mupdf::pdf::PdfPage;
+use mupdf::pdf::{PdfDocument, PdfPage};
 use mupdf::text_page::{TextBlockType, TextCharFlags};
 use mupdf::{
     ColorParams, Colorspace, Device, DisplayList, Document, IRect, LineCap, LineJoin, Matrix,
@@ -51,6 +51,9 @@ pub struct DocInfo {
     pub page_sizes: Vec<PageSize>,
     /// For each page, how SyncTeX positions map onto it.
     pub sync: Vec<PageTransform>,
+    /// And where these begin: the top left corner of its media box, in the
+    /// coordinates of the PDF.
+    pub corners: Vec<(f32, f32)>,
     pub title: Option<String>,
     pub outline: Vec<outline::Entry>,
 }
@@ -217,6 +220,7 @@ pub struct Renderer {
     /// Page bounds in points; `x0`/`y0` is usually 0 but not always.
     bounds: Vec<Rect>,
     sync: Vec<PageTransform>,
+    corners: Vec<(f32, f32)>,
     lists: HashMap<u32, DisplayList>,
     /// Pages in `lists`, least recently used first.
     lru: VecDeque<u32>,
@@ -225,12 +229,14 @@ pub struct Renderer {
 /// How SyncTeX positions map onto a page with bounds `b`. TeX places things
 /// relative to the top left corner of the media box, unrotated; the page is
 /// shown from the top left corner of its crop box, rotated as the PDF says.
-fn sync_transform(page: Page, b: Rect) -> PageTransform {
+/// That corner of the media box comes with it.
+fn sync_transform(page: Page, b: Rect) -> (PageTransform, (f32, f32)) {
     let shift = PageTransform {
         e: -b.x0,
         f: -b.y0,
         ..PageTransform::IDENTITY
     };
+    let shift = (shift, (0.0, b.y1));
     let Ok(page) = PdfPage::try_from(page) else {
         return shift;
     };
@@ -244,11 +250,12 @@ fn sync_transform(page: Page, b: Rect) -> PageTransform {
     }
     let (x0, x1) = (m.x0.min(m.x1), m.x0.max(m.x1));
     let (y0, y1) = (m.y0.min(m.y1), m.y0.max(m.y1));
-    PageTransform::for_pdf_page(
+    let transform = PageTransform::for_pdf_page(
         [x0, y0, x1, y1],
         [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f],
         (b.x0, b.y0),
-    )
+    );
+    (transform, (x0, y1))
 }
 
 impl Renderer {
@@ -270,6 +277,7 @@ impl Renderer {
         }
         let mut bounds = Vec::with_capacity(count as usize);
         let mut sync = Vec::with_capacity(count as usize);
+        let mut corners = Vec::with_capacity(count as usize);
         for i in 0..count {
             let page = doc
                 .load_page(i)
@@ -281,13 +289,16 @@ impl Renderer {
             if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
                 return Err(format!("page {} has an invalid size", i + 1));
             }
-            sync.push(sync_transform(page, b));
+            let (transform, corner) = sync_transform(page, b);
+            sync.push(transform);
+            corners.push(corner);
             bounds.push(b);
         }
         Ok(Renderer {
             doc,
             bounds,
             sync,
+            corners,
             lists: HashMap::new(),
             lru: VecDeque::new(),
         })
@@ -322,9 +333,23 @@ impl Renderer {
         DocInfo {
             page_sizes,
             sync: self.sync.clone(),
+            corners: self.corners.clone(),
             title,
             outline: outline::read(&self.doc, &self.bounds),
         }
+    }
+
+    /// What the pages are called in the PDF, as `iv` or `S-3`: their numbers
+    /// if it says nothing.
+    fn labels(&self) -> Vec<String> {
+        let pdf = PdfDocument::try_from(self.doc.clone());
+        let label = |page: usize| {
+            let label = pdf.as_ref().ok()?.page_label(page).ok()?;
+            (!label.is_empty()).then_some(label)
+        };
+        (0..self.bounds.len())
+            .map(|page| label(page).unwrap_or_else(|| (page + 1).to_string()))
+            .collect()
     }
 
     fn display_list(&mut self, page: u32) -> Result<&DisplayList, String> {
@@ -706,6 +731,8 @@ pub enum Request {
     /// The links of a page of document `doc`, answered before anything else,
     /// and its text.
     Content { doc: u64, page: u32 },
+    /// What the pages of document `doc` are called.
+    Labels { doc: u64 },
     /// Look for `needle` on every page of document `doc`: from page `from`
     /// to the end, then from the start. Replaces any earlier search; an
     /// empty needle only ends it.
@@ -761,6 +788,10 @@ pub enum Reply {
         doc: u64,
         page: u32,
         content: Arc<PageContent>,
+    },
+    Labels {
+        doc: u64,
+        labels: Vec<String>,
     },
     Links {
         doc: u64,
@@ -1113,6 +1144,13 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
                 let _ = tx.send(Reply::Links { doc, page, links });
                 home.wake();
                 st.contents.push(page);
+            }
+        }
+        Request::Labels { doc } => {
+            if let Some((_, renderer)) = st.current.as_ref().filter(|(d, _)| *d == doc) {
+                let labels = renderer.labels();
+                let _ = tx.send(Reply::Labels { doc, labels });
+                home.wake();
             }
         }
         Request::Search {
@@ -1628,6 +1666,37 @@ pub mod tests {
             "{links:?}"
         );
         assert!(before < 30 && text == Some(60), "{before} {text:?}");
+    }
+
+    /// Places in the PDF are on the page as it is shown, and the other way
+    /// round, however the page is cropped and turned. And it has its label.
+    #[test]
+    fn places_of_the_pdf() {
+        let pdf = "%PDF-1.4\n\
+            1 0 obj <</Type /Catalog /Pages 2 0 R /PageLabels <</Nums [0 <</S /r /St 4>>]>>>> endobj\n\
+            2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj\n\
+            3 0 obj <</Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [10 20 210 320]\n\
+            /CropBox [30 40 190 300]>> endobj\n\
+            trailer <</Root 1 0 R>>\n%%EOF\n";
+        let r = Renderer::open_bytes(pdf.as_bytes()).unwrap();
+        assert_eq!(r.labels(), ["iv"]);
+        let doc = crate::tab::Doc::new(1, "turned.pdf".into(), r.info());
+        let space = doc.space(0).unwrap();
+        // Turned clockwise, the corner at the bottom left is at the top left.
+        for (pdf, page) in [
+            ([30.0, 40.0], (0.0, 0.0)),
+            ([30.0, 300.0], (260.0, 0.0)),
+            ([190.0, 40.0], (0.0, 160.0)),
+            ([50.0, 100.0], (60.0, 20.0)),
+        ] {
+            let at = space.to_page(pdf);
+            assert!((at.x - page.0).abs() < 0.01 && (at.y - page.1).abs() < 0.01);
+            let back = space.to_pdf(at);
+            assert!((back[0] - pdf[0]).abs() < 0.01 && (back[1] - pdf[1]).abs() < 0.01);
+        }
+        let rect = [50.0, 100.0, 70.0, 180.0];
+        let back = space.rect_to_pdf(space.rect_to_page(rect));
+        assert!(rect.iter().zip(back).all(|(a, b)| (a - b).abs() < 0.01));
     }
 
     #[test]

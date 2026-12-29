@@ -14,6 +14,7 @@
 | `src/tab.rs` | one tab: toolbar, page view, search bar, marks on the scroll bar, keyboard and mouse, asking for pages to be rendered |
 | `src/tab/preview.rs` | the card of a link or a number: when it comes and goes, how large it is, and where |
 | `src/tab/pins.rs` | cards that were pinned: where they are, and how they go on to a new version of the PDF |
+| `src/tab/overlay.rs` | what another program has on the pages; texpeek has nothing there |
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
 | `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
@@ -95,6 +96,8 @@ rest is texpeek itself, and can change with any version, so name the commit:
 texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 ```
 
+- To have something of its own on the pages, such as notes, the program has an `Overlay`. It
+  draws on each page in view, over its picture, and hears of the mouse before texpeek does.
 - eframe and egui have to be of the version that texpeek has.
 - The program gives a name of its own to what it takes from `texpeek::state` and
   `texpeek::instance`. With the one of texpeek, they would share their settings, and one would

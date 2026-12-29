@@ -43,18 +43,21 @@
 //! ```
 //!
 //! It is for the first window of the program, the root viewport of egui, and
-//! shows one PDF at a time there.
+//! shows one PDF at a time there. With an [`Overlay`], the program has something
+//! of its own on the pages, such as notes.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Rect};
 
 use crate::app::{self, Outcome, Shared};
 use crate::chrome::Chrome;
 use crate::editor::Editor;
-use crate::state::{Settings, Store};
+pub use crate::layout::Anchor;
+use crate::state::{self, Position, Settings, Store};
 use crate::synctex::Answer;
+pub use crate::tab::overlay::{OnPage, OnPages, Overlay, Selected, SelectedPart, Space};
 use crate::tab::{ErrorKind, Tab};
 use crate::wheel::Wheel;
 
@@ -68,6 +71,8 @@ pub struct Reader {
     docs: Vec<Tab>,
     /// The one that is shown.
     shown: Option<DocId>,
+    /// Where to go in one once it is open and shown.
+    go_to: Option<(DocId, usize, Option<[f32; 4]>)>,
     /// It was drawn since [`Reader::logic`] ran last.
     drawn: bool,
     outcome_rx: Receiver<Outcome>,
@@ -83,8 +88,9 @@ pub struct Reader {
 impl Reader {
     /// `program` is what the program is called in messages. The page color,
     /// the outline and the places where files were being read are kept in the
-    /// store: [`Store::open`] with a name of the program's own, or
-    /// [`Store::open_in`] with a folder.
+    /// store: [`Store::open`] with a name of the program's own,
+    /// [`Store::open_in`] with a folder, or [`Store::in_memory`] with the
+    /// default settings if the program keeps them itself.
     ///
     /// This gives egui the fonts and the looks of texpeek, and changes some of
     /// its options that the pages need so.
@@ -95,6 +101,7 @@ impl Reader {
             sh,
             docs: Vec::new(),
             shown: None,
+            go_to: None,
             drawn: false,
             outcome_rx,
             wheel: Wheel::default(),
@@ -102,6 +109,23 @@ impl Reader {
             focused: false,
             covered: false,
         }
+    }
+
+    /// How much memory the pictures of the pages may take, in bytes, of all
+    /// PDFs together. Those not seen for longest go first, but never one that
+    /// is on screen.
+    pub fn set_limit(&mut self, bytes: usize) {
+        self.sh.cache.set_budget(bytes);
+        let on_screen = self.shown.map(|_| self.sh.frame);
+        self.sh.cache.evict(on_screen.as_slice());
+    }
+
+    /// Opens a file at a place that [`Reader::place`] gave.
+    pub fn open_at(&mut self, path: &Path, place: Position) -> DocId {
+        let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let file = state::File::new(full, place, state::now());
+        self.sh.store.remember(file);
+        self.open(path)
     }
 
     /// Opens a file, unless it is open already. It is read on a thread of its
@@ -144,9 +168,50 @@ impl Reader {
         self.tab(id).map_or(0, Tab::current_page)
     }
 
+    /// What a page is called in the PDF, as `iv` or `S-3`. That is looked up
+    /// when it is asked for the first time, and is not known at once.
+    pub fn page_label(&mut self, id: DocId, page: usize) -> Option<&str> {
+        let tab = at(&self.docs, id)?;
+        self.docs[tab].label_of(page)
+    }
+
+    /// Where the PDF is being read, and how large.
+    pub fn place(&self, id: DocId) -> Option<Position> {
+        self.tab(id)?.read_at()
+    }
+
+    /// How places on a page belong to those in the PDF, once it is open.
+    pub fn space(&self, id: DocId, page: usize) -> Option<Space> {
+        self.tab(id)?.space(page)
+    }
+
     /// Why it could not be opened, if it could not.
     pub fn error(&self, id: DocId) -> Option<&str> {
         self.tab(id)?.failure()
+    }
+
+    /// Goes to a page, or to a rectangle on it as the PDF has it (see
+    /// [`Space`]), once the PDF is shown and open. `Alt+Left` goes back.
+    pub fn go_to(&mut self, id: DocId, page: usize, place: Option<[f32; 4]>) {
+        self.go_to = Some((id, page, place));
+        self.sh.ctx.request_repaint();
+    }
+
+    /// The text that is selected, once the mouse button is let go of.
+    pub fn selected(&self, id: DocId) -> Option<Selected> {
+        self.tab(id)?.selected()
+    }
+
+    pub fn clear_selection(&mut self, id: DocId) {
+        if let Some(tab) = at(&self.docs, id) {
+            self.docs[tab].clear_selection();
+        }
+    }
+
+    /// Where a rectangle on a page was on screen when the PDF was last drawn,
+    /// to show something beside it. It can be out of view.
+    pub fn on_screen(&self, id: DocId, page: usize, place: Rect) -> Option<Rect> {
+        self.tab(id)?.place_on_screen(page, place)
     }
 
     /// Has a font be there for the program's own text, if it has Chinese,
@@ -206,6 +271,15 @@ impl Reader {
     /// Shows a PDF in what is left of `ui`. While nothing else has the
     /// keyboard, the keys are for it.
     pub fn ui(&mut self, id: DocId, ui: &mut egui::Ui) {
+        self.show(id, ui, None);
+    }
+
+    /// The same with something of the program's on the pages.
+    pub fn ui_with(&mut self, id: DocId, ui: &mut egui::Ui, overlay: &mut dyn Overlay) {
+        self.show(id, ui, Some(overlay));
+    }
+
+    fn show(&mut self, id: DocId, ui: &mut egui::Ui, overlay: Option<&mut dyn Overlay>) {
         let Some(tab) = at(&self.docs, id) else {
             return;
         };
@@ -222,6 +296,9 @@ impl Reader {
         }
         let (sh, tab) = (&mut self.sh, &mut self.docs[tab]);
         self.drawn = true;
+        if let Some((_, page, place)) = self.go_to.take_if(|to| to.0 == id && tab.pages() > 0) {
+            tab.show_place(page, place);
+        }
         sh.frame += 1;
         app::update_input_options(ctx);
         // Behind a dialog of the program, nothing is for the pages.
@@ -239,7 +316,7 @@ impl Reader {
             }
             tab.handle_global_input(sh);
         }
-        tab.ui(sh, ui, Chrome::of(ui.visuals().dark_mode));
+        tab.ui(sh, ui, Chrome::of(ui.visuals().dark_mode), overlay);
 
         self.focused = ctx.memory(|m| m.focused().is_some());
         self.covered = behind || egui::Popup::is_any_open(ctx);
@@ -289,6 +366,67 @@ mod tests {
         text: String,
         types: bool,
         has_dialog: bool,
+        /// What it has on the pages, if anything.
+        note: Option<Note>,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    /// A note at a place of a page. It can be dragged, clicked, and has a menu.
+    #[derive(Default)]
+    struct Note {
+        page: usize,
+        rect: Option<Rect>,
+        /// The pages it was drawn on, or not, in the last frame.
+        painted: Vec<usize>,
+        clicks: usize,
+        is_dragged: bool,
+        has_menu: bool,
+        /// How often its menu was drawn.
+        menus: usize,
+    }
+
+    /// What the note is marked with.
+    const PEN: [u8; 3] = [255, 200, 1];
+
+    impl Overlay for Note {
+        fn paint(&mut self, page: &OnPage) {
+            self.painted.push(page.page);
+            if let Some(rect) = self.rect.filter(|_| page.page == self.page) {
+                page.mark(rect, PEN);
+            }
+        }
+
+        fn pointer(&mut self, pages: &OnPages, response: &egui::Response) -> bool {
+            let hits = |at: Option<Pos2>| {
+                let (page, at) = at.and_then(|at| pages.place(at))?;
+                (page == self.page && self.rect?.contains(at)).then_some(())
+            };
+            let on = hits(response.interact_pointer_pos()).is_some();
+            let pressed = hits(response.ctx.input(|i| i.pointer.press_origin())).is_some();
+            if response.drag_started() && pressed {
+                self.is_dragged = true;
+            }
+            if self.is_dragged {
+                let moved = response.drag_delta() / pages.zoom();
+                self.rect = self.rect.map(|r| r.translate(moved));
+                self.is_dragged = !response.drag_stopped();
+                return true;
+            }
+            if response.clicked() && on {
+                self.clicks += 1;
+                return true;
+            }
+            if response.secondary_clicked() {
+                self.has_menu = on;
+            }
+            if self.has_menu {
+                response.context_menu(|ui| {
+                    self.menus += 1;
+                    ui.label("Delete");
+                });
+            }
+            self.has_menu && response.secondary_clicked()
+        }
     }
 
     impl Program {
@@ -301,6 +439,8 @@ mod tests {
                 text: String::new(),
                 types: false,
                 has_dialog: false,
+                note: None,
+                shapes: Vec::new(),
             }
         }
 
@@ -332,8 +472,13 @@ mod tests {
                         text.request_focus();
                     }
                 });
-                if let Some(id) = self.shown {
-                    self.reader.ui(id, ui);
+                match (self.shown, &mut self.note) {
+                    (Some(id), Some(note)) => {
+                        note.painted.clear();
+                        self.reader.ui_with(id, ui, note);
+                    }
+                    (Some(id), None) => self.reader.ui(id, ui),
+                    (None, _) => {}
                 }
                 if self.has_dialog {
                     egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
@@ -342,6 +487,7 @@ mod tests {
                 }
             });
             out.textures_delta.clear();
+            self.shapes = out.shapes;
         }
 
         fn until(&mut self, done: impl Fn(&Program) -> bool) {
@@ -375,18 +521,49 @@ mod tests {
             (SIZE - self.tab().view_size() + at).to_pos2()
         }
 
+        fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool) {
+            self.frame(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+
         fn click(&mut self, at: Pos2) {
             for pressed in [true, false] {
-                self.frame(vec![
-                    Event::PointerMoved(at),
-                    Event::PointerButton {
-                        pos: at,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ]);
+                self.button(at, PointerButton::Primary, pressed);
             }
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.button(from, PointerButton::Primary, true);
+            for part in [0.5, 1.0] {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * part)]);
+            }
+            self.button(to, PointerButton::Primary, false);
+        }
+
+        fn note(&self) -> &Note {
+            self.note.as_ref().unwrap()
+        }
+
+        /// Puts a note on `words`, which are on page `page`. Returns where
+        /// it is on screen.
+        fn put_note(&mut self, page: usize, words: &str) -> Rect {
+            self.until(|p| p.tab().knows_page(page));
+            let rect = self.tab().rect_of(page, words).unwrap();
+            self.note = Some(Note {
+                page,
+                rect: Some(rect),
+                ..Default::default()
+            });
+            self.frame(Vec::new());
+            let id = self.shown.unwrap();
+            self.reader.on_screen(id, page, rect).unwrap()
         }
     }
 
@@ -511,5 +688,197 @@ mod tests {
         assert_eq!(places[0], Vec2::ZERO);
         assert!((places[2] - places[1]).length() < 1.0, "{places:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What a program has on a page is where the page is, and only what is in
+    /// view is drawn.
+    #[test]
+    fn notes_are_on_their_pages() {
+        let mut p = Program::with("links.pdf");
+        let at = p.put_note(0, "Introduction");
+        let words = p.tab().words_at(0, "Introduction").unwrap();
+        assert!((at.center() - p.on_pages(words)).length() < 1.0);
+        assert_eq!(p.note().painted, [0]);
+        // The pictures of the page again, in the color of the pen.
+        let pen = egui::Color32::from_rgb(PEN[0], PEN[1], PEN[2]);
+        let is_pen = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Mesh(m) => m.vertices.iter().all(|v| v.color == pen),
+            egui::Shape::Rect(r) => r.brush.is_some() && r.fill == pen,
+            _ => false,
+        };
+        let marks: Vec<Rect> = p.shapes.iter().filter(|s| is_pen(s)).map(bounds).collect();
+        assert!(!marks.is_empty());
+        let marked = marks.iter().fold(Rect::NOTHING, |a, b| a | *b);
+        assert!((marked.min - at.min).length() < 1.5, "{marked} {at}");
+        assert!((marked.max - at.max).length() < 1.5, "{marked} {at}");
+        p.key(Modifiers::NONE, Key::End);
+        assert!(!p.note().painted.contains(&0));
+    }
+
+    fn bounds(shape: &egui::epaint::ClippedShape) -> Rect {
+        shape.shape.visual_bounding_rect()
+    }
+
+    /// The mouse is for the note first: what is below it hears nothing.
+    #[test]
+    fn the_mouse_is_for_the_note_first() {
+        let mut p = Program::with("links.pdf");
+        let at = p.put_note(0, "Introduction").center();
+        for _ in 0..2 {
+            p.click(at);
+        }
+        for _ in 0..30 {
+            p.frame(Vec::new());
+        }
+        assert_eq!((p.note().clicks, p.tab().has_selection()), (2, false));
+
+        let before = p.note().rect.unwrap();
+        p.drag(at, at + vec2(60.0, 30.0));
+        let after = p.note().rect.unwrap();
+        assert!(!p.note().is_dragged && !p.tab().has_selection());
+        assert!(after.left() > before.left() && after.top() > before.top());
+
+        // Beside it, everything is as ever, also when the pointer comes over
+        // it with the text selected so far.
+        let words = p.on_pages(p.tab().words_at(0, "document tests").unwrap());
+        let id = p.shown.unwrap();
+        let there = p.reader.on_screen(id, 0, after).unwrap().center();
+        p.button(words, PointerButton::Primary, true);
+        p.frame(vec![Event::PointerMoved(words.lerp(there, 0.5))]);
+        p.frame(vec![Event::PointerMoved(there)]);
+        assert_eq!(p.reader.selected(id), None, "the button is held");
+        p.button(there, PointerButton::Primary, false);
+        assert_eq!(p.note().rect, Some(after));
+        assert!(p.reader.selected(id).is_some());
+        p.reader.clear_selection(id);
+        assert_eq!(p.reader.selected(id), None);
+    }
+
+    /// A menu stays that of whoever opened it, wherever the pointer goes.
+    #[test]
+    fn a_menu_belongs_to_who_opened_it() {
+        let mut p = Program::with("links.pdf");
+        let at = p.put_note(0, "Introduction").center();
+        let beside = p.on_pages(p.tab().words_at(0, "document tests").unwrap());
+        let is_open = |p: &Program| egui::Popup::is_any_open(&p.ctx);
+        for (place, is_mine) in [(at, true), (beside, false), (at, true)] {
+            for pressed in [true, false] {
+                p.button(place, PointerButton::Secondary, pressed);
+            }
+            let menus = p.note().menus;
+            for to in [beside, at] {
+                p.frame(vec![Event::PointerMoved(to)]);
+                p.frame(Vec::new());
+            }
+            assert!(is_open(&p));
+            assert_eq!(p.note().menus > menus, is_mine);
+        }
+    }
+
+    /// Text is selected with its place in the text of the page.
+    #[test]
+    fn text_is_selected() {
+        let mut p = Program::with("links.pdf");
+        p.until(|p| p.tab().knows_page(0));
+        let id = p.shown.unwrap();
+        assert_eq!(p.reader.selected(id), None);
+        let at = p.on_pages(p.tab().words_at(0, "Introduction").unwrap());
+        for _ in 0..2 {
+            p.click(at);
+        }
+        p.until(|p| p.reader.selected(id).is_some());
+        let selected = p.reader.selected(id).unwrap();
+        assert_eq!(selected.text, "Introduction");
+        let [part] = &selected.parts[..] else {
+            panic!("{selected:?}");
+        };
+        assert_eq!((part.page, part.lines.len()), (0, 1));
+        // "Links and text for texpeek", "texpeek tests" and "1" come first.
+        assert!((38..48).contains(&part.before), "{}", part.before);
+        let on_screen = p.reader.on_screen(id, 0, part.lines[0]).unwrap();
+        assert!(on_screen.contains(at));
+    }
+
+    /// A program can go to a place before the file is open.
+    #[test]
+    fn a_place_is_gone_to() {
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        let id = p.reader.open(&fixture("outline.pdf"));
+        // Near the bottom of the page, in the PDF.
+        let place = [100.0, 60.0, 150.0, 72.0];
+        p.reader.go_to(id, 3, Some(place));
+        p.shown = Some(id);
+        p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits());
+        let at = p.reader.space(id, 3).unwrap().rect_to_page(place);
+        let at = p.reader.on_screen(id, 3, at).unwrap();
+        assert!(Rect::from_min_size(Pos2::ZERO, SIZE).contains_rect(at));
+        let there = p.place();
+        p.reader.go_to(id, 1, None);
+        p.frame(Vec::new());
+        p.frame(Vec::new());
+        assert_eq!(p.reader.page(id), 1);
+        p.key(Modifiers::ALT, Key::ArrowLeft);
+        assert_eq!(p.place(), there);
+
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        let id = p.reader.open(&fixture("outline.pdf"));
+        p.reader.go_to(id, 2, None);
+        p.shown = Some(id);
+        p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits());
+        assert_eq!(p.reader.page(id), 2);
+    }
+
+    /// The program can keep the places itself.
+    #[test]
+    fn a_file_is_opened_at_a_place() {
+        let mut p = Program::with("outline.pdf");
+        p.key(Modifiers::COMMAND, Key::Num1);
+        p.key(Modifiers::NONE, Key::End);
+        let (at, place) = (p.reader.place(p.shown.unwrap()).unwrap(), p.place());
+        assert!(at.at.page > 0 && at.zoom.is_some());
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        let id = p.reader.open_at(&fixture("outline.pdf"), at);
+        p.shown = Some(id);
+        p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits());
+        assert!((p.place() - place).length() < 1.0);
+    }
+
+    /// The pictures of PDFs that are not shown go when there are too many.
+    #[test]
+    fn the_pictures_have_a_limit() {
+        let mut p = Program::with("outline.pdf");
+        let before = p.reader.sh.cache.bytes();
+        assert!(before > 1);
+        p.reader.set_limit(1);
+        p.frame(Vec::new());
+        let shown = p.reader.sh.cache.bytes();
+        assert!(shown > 0 && shown < before, "what is on screen stays");
+        p.shown = None;
+        let other = p.reader.open(&fixture("links.pdf"));
+        p.shown = Some(other);
+        p.until(|p| p.reader.pages(other) > 0 && !p.tab().waits());
+        let first = p.reader.docs[0].docs().next().unwrap();
+        assert!(p.reader.sh.cache.keys_for_page(first, 0).is_empty());
+        // Without a PDF on screen, none has to stay.
+        p.shown = None;
+        for _ in 0..2 {
+            p.frame(Vec::new());
+        }
+        p.reader.set_limit(0);
+        assert_eq!(p.reader.sh.cache.bytes(), 0);
+    }
+
+    #[test]
+    fn pages_have_labels() {
+        let mut p = Program::with("report.pdf");
+        let id = p.shown.unwrap();
+        assert_eq!(p.reader.page_label(id, 0), None);
+        let until = Instant::now() + Duration::from_secs(20);
+        while p.reader.page_label(id, 0).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            p.frame(Vec::new());
+        }
+        assert_eq!(p.reader.page_label(id, 0), Some("1"));
+        assert_eq!(p.reader.page_label(id, 99), None);
     }
 }

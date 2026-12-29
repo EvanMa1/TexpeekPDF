@@ -49,6 +49,11 @@ impl<T> TileCache<T> {
         self.budget
     }
 
+    /// Another one counts from the next [`TileCache::evict`] on.
+    pub fn set_budget(&mut self, budget: usize) {
+        self.budget = budget;
+    }
+
     pub fn contains(&self, key: &TileKey) -> bool {
         self.map.contains_key(key)
     }

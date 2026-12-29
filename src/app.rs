@@ -1769,7 +1769,7 @@ impl Core {
         if win.dialog.is_none() {
             tab.handle_global_input(&mut self.sh);
         }
-        tab.ui(&mut self.sh, ui, chrome);
+        tab.ui(&mut self.sh, ui, chrome, None);
         self.show_dialog(w, &ctx, chrome);
 
         let win = &mut self.windows[w];

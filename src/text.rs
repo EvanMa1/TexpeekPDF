@@ -1149,7 +1149,7 @@ impl Selection {
     }
 
     /// The part of page `page` it covers, whose text is `content`.
-    fn on_page(&self, page: usize, content: &PageContent) -> Option<(Cursor, Cursor)> {
+    pub fn on_page(&self, page: usize, content: &PageContent) -> Option<(Cursor, Cursor)> {
         let (a, b) = self.ordered();
         if !(a.0..=b.0).contains(&page) {
             return None;
