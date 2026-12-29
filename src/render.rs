@@ -513,11 +513,31 @@ impl Renderer {
         place: Place,
         mention: &Mention,
     ) -> Option<(outline::Target, refer::Found)> {
-        let number = place.number;
+        let first = self.mentioned_at(place, place.number, mention);
+        // Of two captions, one below the other, the one next to the figure.
+        let is_alone = |f: &refer::Found| f.mark == Some(f.whole);
+        let other = place
+            .other
+            .filter(|_| first.is_none_or(|(_, f)| is_alone(&f)));
+        let other = other.and_then(|r| self.mentioned_at(place, r, mention));
+        other.filter(|(_, f)| !is_alone(f)).or(first)
+    }
+
+    /// The same for what has its number, or its name, at `number`.
+    fn mentioned_at(
+        &self,
+        place: Place,
+        number: egui::Rect,
+        mention: &Mention,
+    ) -> Option<(outline::Target, refer::Found)> {
         // Where LaTeX would put the place, and what it would call it.
         let (at, name) = match mention.kind {
             mention::Kind::Entry => (number.left_top(), "cite."),
             mention::Kind::Equation => (number.center_top() - egui::vec2(0.0, 0.5), "equation."),
+            mention::Kind::Figure => (number.left_top(), "figure."),
+            mention::Kind::Table => (number.left_top(), "table."),
+            mention::Kind::Algorithm => (number.left_top(), "algorithm."),
+            _ => (number.left_top(), "theorem."),
         };
         let to = outline::Target {
             page: place.page,
@@ -525,9 +545,19 @@ impl Renderer {
             y: Some(at.y),
         };
         let found = self.refer(to, &format!("{name}{}", mention.label), &mention.label)?;
-        // There is more to an equation than its number.
-        let is_whole = found.whole.width() > 1.5 * number.width();
-        (found.mark.is_some() && is_whole).then_some((to, found))
+        let mark = found.mark?;
+        let is_it = match mention.kind {
+            // There is more to an equation than its number.
+            mention::Kind::Entry | mention::Kind::Equation => {
+                found.whole.width() > 1.5 * number.width()
+            }
+            // It is this caption, with a figure or a table if there is a doubt.
+            kind => {
+                let is_alone = kind.has_caption() && found.whole == mark;
+                mark.contains(number.center()) && (place.is_sure || !is_alone)
+            }
+        };
+        is_it.then_some((to, found))
     }
 
     /// Where the place is that is called `name`.
@@ -2155,15 +2185,14 @@ pub mod tests {
         assert!(around.contains("(1) The quick brown fox"), "{around}");
     }
 
-    /// A paper without links: the numbers in its text lead to its sources and
-    /// its equations, and what only looks like one leads nowhere.
-    #[test]
-    fn numbers_without_links() {
-        let r = Renderer::open_bytes(&fixture("nolinks.pdf")).unwrap();
+    /// What is shown for the number that some words on a page of a document
+    /// have at their end, without links: the words in all of it and in what is
+    /// marked, and whether it is a picture.
+    fn shown_for(name: &str) -> impl Fn(usize, &str) -> Option<(String, String, bool)> {
+        let r = Renderer::open_bytes(&fixture(name)).unwrap();
         let pages = 0..r.page_count();
         let index = Index::new(&pages.map(|p| r.marks(p as u32)).collect::<Vec<_>>());
-        // What is shown for the number that `words` have at their end.
-        let shown = |page: usize, words: &str| -> Option<String> {
+        move |page, words| {
             let content = r.content(page as u32).unwrap();
             let hit = r.search(page as u32, words).unwrap().into_iter().next();
             let hit = *hit.unwrap_or_else(|| panic!("{words}")).last().unwrap();
@@ -2171,8 +2200,18 @@ pub mod tests {
             let mention = mention::at(&content, at)?;
             let place = index.find(page, &mention)?;
             let (to, found) = r.mentioned(place, &mention)?;
-            Some(r.content(to.page as u32).unwrap().words_in(found.whole))
-        };
+            let there = r.content(to.page as u32).unwrap();
+            let marked = there.words_in(found.mark.unwrap());
+            Some((there.words_in(found.whole), marked, found.is_picture))
+        }
+    }
+
+    /// A paper without links: the numbers in its text lead to its sources and
+    /// its equations, and what only looks like one leads nowhere.
+    #[test]
+    fn numbers_without_links() {
+        let shown = shown_for("nolinks.pdf");
+        let shown = |page, words: &str| Some(shown(page, words)?.0);
         for (words, expected) in [
             ("jump over dogs [1]", "A. First"),
             ("measured before [2", "A. Second"),
@@ -2207,6 +2246,64 @@ pub mod tests {
             "Equation (1)",
             "equation (9)",
         ] {
+            assert_eq!(shown(0, words), None, "{words}");
+        }
+    }
+
+    /// The figures, the tables, the algorithms and the theorems of a paper
+    /// without links, by their names in the text.
+    #[test]
+    fn names_without_links() {
+        let shown = shown_for("named.pdf");
+        for (page, words, marked, whole) in [
+            (0, "drawn in Fig. 1", "Figure 1: A fox", "The picture"),
+            (0, "and Figs. 2", "Figure 2: A dog", "The picture"),
+            (0, "Figs. 2 and 3", "Figure 3: Both", "(b)"),
+            (0, "sizes are in Table 1", "Table 1: The sizes", "Dog9060"),
+            (0, "Fig. 3(b)", "Figure 3: Both", "(a)"),
+            (
+                0,
+                "By Theorem 1",
+                "Theorem 1. Every quick",
+                "for all foxes.",
+            ),
+            (0, "Lemma 1", "Lemma 1 (Dogs). The quick", "the page."),
+            (0, "and Algorithm 1", "Algorithm 1 How a fox", "Land."),
+            // In another caption, too.
+            (0, "the fox in Fig. 1", "Figure 1: A fox", "The picture"),
+            (1, "back to Theorem 2", "Theorem 2. The quick", "the page."),
+            (1, "to Fig. 2", "Figure 2: A dog", "The picture"),
+        ] {
+            let found = shown(page, words).unwrap_or_else(|| panic!("nothing for {words}"));
+            assert!(found.1.starts_with(marked), "{words}: {found:?}");
+            assert!(found.0.contains(whole), "{words}: {found:?}");
+            assert_eq!(found.2, marked.starts_with("Fig"), "{words}");
+        }
+        // Not there, in another paper, a number of lines, and a caption itself.
+        for words in [
+            "Fig. 9",
+            "those of Table 3",
+            "and Fig. 2",
+            "In Fig. 1, 5",
+            "Figure 2",
+        ] {
+            assert_eq!(shown(0, words), None, "{words}");
+        }
+
+        let shown = shown_for("named-chinese.pdf");
+        for (page, words, marked, whole) in [
+            (0, "小路如图1-1", "图1-1清晨的小路", "这是图"),
+            (0, "木桥见图1-2", "图1-2木桥", "这是图"),
+            (0, "长度列在表1-1", "表1-1小路和木桥", "木桥303"),
+            (0, "由定理1", "定理1", "木桥旁边。"),
+            (0, "引理1", "引理1", "木桥旁边。"),
+            (2, "定理1", "定理1", "木桥旁边。"),
+        ] {
+            let found = shown(page, words).unwrap_or_else(|| panic!("nothing for {words}"));
+            assert!(found.1.starts_with(marked), "{words}: {found:?}");
+            assert!(found.0.contains(whole), "{words}: {found:?}");
+        }
+        for words in ["地图3", "发表1", "Fig. 1-1"] {
             assert_eq!(shown(0, words), None, "{words}");
         }
     }

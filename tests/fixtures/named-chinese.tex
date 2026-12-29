@@ -1,0 +1,54 @@
+% The same in Chinese, with numbers such as 1-2 and captions in two
+% languages, as theses have them. No links.
+% Built with XeLaTeX (three times): xelatex named-chinese.tex
+\documentclass[12pt,fontset=fandol]{ctexart}
+\usepackage[paperwidth=170mm,paperheight=230mm,margin=20mm]{geometry}
+\usepackage{amsmath,booktabs}
+\usepackage[labelsep=quad]{caption}
+\renewcommand{\thefigure}{1-\arabic{figure}}
+\renewcommand{\thetable}{1-\arabic{table}}
+\newtheorem{theorem}{定理}
+\newtheorem{lemma}{引理}
+\newcommand{\filler}{清晨的风从松林里吹过来，带着一点潮湿的气味。小路沿着山坡向下，一直通到木桥旁边。}
+\newcommand{\para}{\filler\filler\filler\par}
+\newcommand{\drawing}[1]{\framebox[0.6\linewidth]{\rule{0pt}{#1}这是图}}
+\begin{document}
+\section{引言}
+小路如图\ref{path}所示，木桥见图\ref{bridge}，长度列在表\ref{sizes}中。由定理\ref{first}和引理\ref{helps}可知，图\ref{path}、图\ref{bridge}都是对的。地图3上没有这条路，发表1篇文章也没有用。文献\cite{one}中的图1是另一条路。
+\par
+\begin{figure}[ht]
+  \centering\drawing{25mm}
+  \caption{清晨的小路}\label{path}
+  {\small Fig.~\thefigure\quad The path in the morning}
+\end{figure}
+
+图\ref{path}给出了小路的样子。\para
+\begin{table}[ht]
+  \centering
+  \caption{小路和木桥的长度}\label{sizes}
+  \begin{tabular}{lrr}
+    \toprule 名称 & 长度 & 宽度\\
+    \midrule 小路 & 700 & 2\\ 木桥 & 30 & 3\\ \bottomrule
+  \end{tabular}
+\end{table}
+\para\para
+
+\section{理论}
+\begin{theorem}\label{first}
+  \filler\filler
+\end{theorem}
+\begin{lemma}\label{helps}
+  \filler
+\end{lemma}
+\para\para
+\begin{figure}[ht]
+  \centering\drawing{20mm}
+  \caption{木桥}\label{bridge}
+\end{figure}
+\para\para\para
+最后回到图\ref{path}、表\ref{sizes}和定理\ref{first}。
+
+\begin{thebibliography}{9}
+\bibitem{one} 甲某，乙某. 清晨的小路. 某某学报, 2020, 3: 1--9.
+\end{thebibliography}
+\end{document}

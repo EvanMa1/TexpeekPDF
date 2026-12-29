@@ -35,9 +35,16 @@ A click on the link jumps to its target. The side buttons of the mouse, or `Alt+
 
 <p align="center"><img src="docs/media/preview.gif" alt="Previews of a theorem, an equation and a figure, then a jump and the way back" width="830"></p>
 
-In a PDF without internal links, the numbers of citations (`[12]`, `[3, 5]`) and equations (`(3)`, `Eq. 3`) in the text have a card as well. They are recognized by the words around them. If it is not certain what a number refers to, no card is shown. A click on such a number does not jump.
+In a PDF without internal links, these numbers in the text have a card as well:
 
-Numbers of figures, tables, theorems and sections, and citations by author and year, have a card only if they are links. LaTeX documents contain these links if they load the `hyperref` package.
+- citations: `[12]`, `[3, 5]`
+- equations: `(3)`, `Eq. 3`, `式(3)`
+- figures, tables and algorithms: `Fig. 3`, `Figs. 3 and 4`, `Table IV`, `图 3-2`, `表 2`, `算法 1`
+- theorems, lemmas, propositions, corollaries, definitions, assumptions, examples, properties and the like: `Theorem 2.1`, `Lemma 3`, `定理 1`
+
+They are recognized by the words around them. If it is not certain what a number refers to, no card is shown: for example, if two captions have the same number, or if the figure is one of another paper. A click on such a number does not jump.
+
+Numbers of sections, citations by author and year, and figures and tables that are turned on their side have a card only if they are links. LaTeX documents contain these links if they load the `hyperref` package.
 
 ### Tabs and windows
 

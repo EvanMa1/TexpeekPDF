@@ -13,7 +13,7 @@
 | `src/tab/preview.rs` | the card of a link or a number: when it comes and goes, how large it is, and where |
 | `src/tab/pins.rs` | cards that were pinned: where they are, and how they go on to a new version of the PDF |
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
-| `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
+| `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references, an equation, a figure, a table, a theorem and so on, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
 | `src/chrome.rs` | the look: light and dark colors, icons, small widgets |
 | `src/paper.rs` | page colors: the presets, the user's own, dark or light ink |
@@ -127,11 +127,11 @@ cd tests/fixtures
 pdflatex -synctex=1 -interaction=nonstopmode sample.tex
 pdflatex -interaction=nonstopmode slides.tex
 for i in 1 2; do pdflatex -interaction=nonstopmode outline.tex; done
-for f in links nolinks refs report beamer; do
+for f in links nolinks named refs report beamer; do
   for i in 1 2 3; do pdflatex -interaction=nonstopmode $f.tex; done
 done
-for f in chinese mixed; do
-  for i in 1 2; do xelatex -interaction=nonstopmode $f.tex; done
+for f in chinese mixed named-chinese; do
+  for i in 1 2 3; do xelatex -interaction=nonstopmode $f.tex; done
 done
 cd sync
 for f in main crop turned rotated forms beside words; do

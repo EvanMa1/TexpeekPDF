@@ -1672,6 +1672,21 @@ impl<'a> View<'a> {
         whole
     }
 
+    /// Whether a line at `r` is the head of the page or its foot: the first or
+    /// the last one, near the edge or with the number of the page.
+    fn is_head_or_foot(&self, r: Rect) -> bool {
+        let y = r.center().y;
+        let all = || self.lines.iter().filter(|l| l.is_level());
+        let is_first = !all().any(|l| l.rect.bottom() < r.top());
+        let is_last = !all().any(|l| l.rect.top() > r.bottom());
+        let is_number = |l: &Line| {
+            let mut shown = l.glyphs.iter().filter(|g| !g.c.is_whitespace());
+            l.rect.y_range().contains(y) && shown.all(|g| g.c.is_ascii_digit())
+        };
+        let is_outside = !MAIN_PART.contains(&(y / self.page.size.y));
+        (is_first || is_last) && (is_outside || all().any(is_number))
+    }
+
     /// What is next to a caption, above or below it: how far from it that
     /// begins and its box, which does not go beyond `top`.
     fn beside_caption(
@@ -1790,6 +1805,10 @@ impl<'a> View<'a> {
                     TEXT_GAP
                 };
                 if i.near - reach > most {
+                    break;
+                }
+                // The head of the page, or what is at its foot.
+                if !i.drawn && i.near - reach > 6.0 && self.is_head_or_foot(r) {
                     break;
                 }
             }

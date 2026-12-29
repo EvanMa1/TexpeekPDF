@@ -1,0 +1,80 @@
+% A paper in two columns without a single link, for the tests of what the
+% names in the text refer to: figures, tables, algorithms, theorems, and
+% what only looks like one of them.
+% Rebuild: pdflatex named.tex (three times).
+\documentclass[twocolumn]{article}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,graphicx,booktabs,algorithm,algorithmic}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newcommand{\filler}{The quick brown fox jumps over the lazy dog while the
+  previewer redraws the page. }
+\newcommand{\para}{\filler\filler\filler\par}
+\newcommand{\drawing}[1]{\framebox[0.7\linewidth]{\rule{0pt}{#1}The picture}}
+\begin{document}
+\section{Introduction}
+A fox is drawn in Fig.~\ref{fox}, and Figs.~\ref{dog} and~\ref{both} show
+more. In Fig.~\ref{fox}, 5 lines are thick. The sizes are in
+Table~\ref{sizes}, those of Table 3 in \cite{one} are others. The part (b) is
+Fig.~\ref{both}(b). There is no Fig.~9 here, and Fig.~2 of \cite{one} is a
+cat.
+\par
+\begin{figure}[t]
+  \centering\drawing{25mm}
+  \caption{A fox that jumps over nothing at all.}\label{fox}
+\end{figure}
+\para
+Figure~\ref{fox} begins this paragraph. By Theorem~\ref{first} and
+Lemma~\ref{helps} it holds, and Algorithm~\ref{steps} has the steps.
+\para\para
+
+\section{Theory}
+\para
+\begin{theorem}\label{first}
+  Every quick brown fox that jumps over a lazy dog while the previewer
+  redraws the page has
+  \begin{equation} a^2 + b^2 = c^2 \end{equation}
+  for all foxes.
+\end{theorem}
+\begin{proof}\filler\end{proof}
+\begin{lemma}[Dogs]\label{helps}
+  \filler
+\end{lemma}
+\begin{table}[t]
+  \centering
+  \caption{The sizes of both.}\label{sizes}
+  \begin{tabular}{lrr}
+    \toprule Name & Length & Height\\
+    \midrule Fox & 70 & 40\\ Dog & 90 & 60\\ \bottomrule
+  \end{tabular}
+\end{table}
+\para\para\para\para\para
+\begin{figure}[t]
+  \centering\drawing{20mm}
+  \caption{A dog, unlike the fox in Fig.~\ref{fox}.}\label{dog}
+\end{figure}
+\begin{algorithm}[t]
+  \caption{How a fox jumps}\label{steps}
+  \begin{algorithmic}
+    \STATE Run. \STATE Jump over the dog. \STATE Land.
+  \end{algorithmic}
+\end{algorithm}
+\para\para\para\para\para\para\para\para\para\para\para\para\para
+\begin{figure*}[t]
+  \centering\framebox[0.3\linewidth]{\rule{0pt}{25mm}(a)}\qquad
+  \framebox[0.3\linewidth]{\rule{0pt}{25mm}(b)}
+  \caption{Both of them: (a) before, and (b) after.}\label{both}
+\end{figure*}
+\begin{theorem}\label{second}
+  \filler
+\end{theorem}
+\para\para\para
+At the end we go back to Theorem~\ref{second}, to Fig.~\ref{dog} and to
+Table~\ref{sizes}.
+\para\para\para\para
+
+\begin{thebibliography}{9}
+\bibitem{one} A.~First and B.~Other, ``On foxes that jump over lazy dogs,''
+  \emph{Journal of Quick Brown Foxes}, vol.~3, pp.~1--9.
+\end{thebibliography}
+\end{document}

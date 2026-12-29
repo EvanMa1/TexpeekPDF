@@ -108,11 +108,12 @@ impl Line {
     }
 
     /// Whether there is a row of dots in it.
-    fn has_leader(&self) -> bool {
+    pub fn has_leader(&self) -> bool {
         let mut dots = 0;
         let mut shown = self.glyphs.iter().filter(|g| !g.c.is_whitespace());
         shown.any(|g| {
-            dots = if g.c == '.' { dots + 1 } else { 0 };
+            let is_dot = ".·⋅ꞏ․…".contains(g.c);
+            dots = if is_dot { dots + 1 } else { 0 };
             dots > 4
         })
     }

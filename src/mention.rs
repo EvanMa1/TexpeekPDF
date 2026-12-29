@@ -1,10 +1,13 @@
 //! What the text says of other places in the document where it has no links:
-//! "[12]" is an entry of the references, "(3)" an equation. Many papers come
-//! without links, and there this tells what the pointer is on.
+//! "[12]" is an entry of the references, "(3)" an equation, "Fig. 3" a figure
+//! and "Theorem 3" a theorem. Many papers come without links, and there this
+//! tells what the pointer is on.
 //!
 //! A number in brackets can be many things: an interval, an item of a list, a
 //! year. It only counts if the words around it say what it is, and if there
-//! is one place in the document, and not more, that it can be of.
+//! is one place in the document, and not more, that it can be of. A line that
+//! begins with "Fig. 3" is the caption of it, or one of the text that goes on
+//! with these words: what comes after them tells, and where the line is.
 //!
 //! Kept free of PDF and widget types, so that it can be tested directly.
 //! All positions are in points from the top left corner of the page.
@@ -16,11 +19,34 @@ use egui::{Pos2, Rect, pos2};
 use crate::refer::{self, Scene};
 use crate::text::{Glyph, Line, PageContent, is_cjk};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// An entry of the list of references.
     Entry,
     Equation,
+    /// These three have a caption.
+    Figure,
+    Table,
+    Algorithm,
+    /// These have a text of their own that begins with their name. Each kind
+    /// is told from the others: they can share their numbers or not.
+    Theorem,
+    Lemma,
+    Proposition,
+    Corollary,
+    Definition,
+    Assumption,
+    Remark,
+    Example,
+    Property,
+    Claim,
+    Conjecture,
+}
+
+impl Kind {
+    pub fn has_caption(self) -> bool {
+        matches!(self, Kind::Figure | Kind::Table | Kind::Algorithm)
+    }
 }
 
 /// A number in the text that is that of something else.
@@ -29,6 +55,9 @@ pub struct Mention {
     pub kind: Kind,
     /// The number as it is compared: `12`, `3.5a`.
     pub label: String,
+    /// What it is a part of if that is one number: of "3-5" in "Figs. 3-5",
+    /// which can also be the figures from 3 to 5.
+    pub joined: Option<String>,
     /// Where it is on the page: of several in one pair of brackets, this one.
     pub rect: Rect,
 }
@@ -76,8 +105,10 @@ fn all_in(lines: &[Line]) -> Vec<Mention> {
     while i < text.0.len() {
         let end = match text.c(i) {
             '[' => text.sources(i, &mut found),
-            _ => text.equation(i, last, &mut found).inspect(|end| {
-                last = Some(*end);
+            _ => text.named(i, &mut found).or_else(|| {
+                let end = text.equation(i, last, &mut found);
+                last = end.or(last);
+                end
             }),
         };
         i = end.unwrap_or(i + 1);
@@ -119,6 +150,25 @@ impl Text {
     fn of(lines: &[Line]) -> Text {
         let mut all: Vec<Char> = Vec::new();
         for l in lines {
+            // A word that goes on here: "Theo-", "rem 1", or in Chinese, where
+            // there is no sign for it.
+            let last = all.iter().rev().find(|c| !c.is_gap).map(|c| c.c);
+            let first = l.glyphs.iter().map(|g| g.c).find(|c| !c.is_whitespace());
+            let is_broken = match (last, first) {
+                (Some('-'), Some(c)) => {
+                    let before = all.iter().rev().filter(|c| !c.is_gap).nth(1);
+                    let is_of = |of: fn(char) -> bool| before.is_some_and(|b| of(b.c)) && of(c);
+                    c.is_lowercase() && is_of(char::is_alphabetic) || is_of(|c| c.is_ascii_digit())
+                }
+                (Some(a), Some(b)) => is_cjk(a) && is_cjk(b),
+                _ => false,
+            };
+            if is_broken {
+                all.pop_if(|c| c.is_gap);
+                if first.is_some_and(char::is_lowercase) {
+                    all.pop_if(|c| c.c == '-');
+                }
+            }
             let in_words = refer::is_wordy(l);
             let char = |g: &Glyph| Char {
                 c: plain(g.c),
@@ -266,6 +316,7 @@ impl Text {
             found.push(Mention {
                 kind: Kind::Entry,
                 label: self.string(from, to),
+                joined: None,
                 rect,
             });
         }
@@ -308,14 +359,19 @@ impl Text {
     /// The number of an equation from `i` on, as in "(3.5a)" or "(A.1)":
     /// where it ends.
     fn number(&self, i: usize) -> Option<usize> {
+        self.number_with(i, ".-")
+    }
+
+    /// The same with these signs between its parts.
+    fn number_with(&self, i: usize, signs: &str) -> Option<usize> {
         // The letter of an appendix.
         let mut i = i;
         if self.c(i).is_ascii_uppercase() {
-            i += 1 + usize::from(".-".contains(self.c(i + 1)));
+            i += 1 + usize::from(signs.contains(self.c(i + 1)));
         }
         i = self.digits(i, 3)?;
         for _ in 0..2 {
-            if ".-".contains(self.c(i))
+            if signs.contains(self.c(i))
                 && let Some(end) = self.digits(i + 1, 3)
             {
                 i = end;
@@ -365,9 +421,331 @@ impl Text {
         found.push(Mention {
             kind: Kind::Equation,
             label: label(&self.string(from, to)),
+            joined: None,
             rect: self.hull(i, end),
         });
         Some(end)
+    }
+
+    /// The word for something with a number that begins at `i`: what it is,
+    /// whether it is for several, and where the number after it begins.
+    fn name(&self, i: usize) -> Option<(Kind, bool, usize)> {
+        let first = self.c(i);
+        let before = i.checked_sub(1).map_or(' ', |j| self.c(j));
+        if is_cjk(first) {
+            let is_here = |w: &str| w.chars().enumerate().all(|(n, c)| self.c(i + n) == c);
+            let words = CHINESE.iter();
+            let mut words = words.flat_map(|(kind, words)| words.iter().map(|w| (*kind, *w)));
+            let (kind, word) = words.find(|(_, w)| is_here(w))?;
+            let before: String = (0..i)
+                .rev()
+                .filter(|&j| !self.0[j].is_gap)
+                .take(2)
+                .map(|j| self.c(j))
+                .collect();
+            if !can_come_before(&before, word) {
+                return None;
+            }
+            return Some((kind, false, self.skip_gap(i + word.chars().count())));
+        }
+        if !first.is_ascii_alphabetic() || before.is_alphanumeric() && !is_cjk(before) {
+            return None;
+        }
+        let end = (i..self.0.len()).take_while(|&j| self.c(j).is_ascii_alphabetic());
+        let end = i + end.take(16).count();
+        let word = self.string(i, end).to_lowercase();
+        let one = |w: &(&str, &str, Kind, bool)| (w.0 == word).then_some((w.2, false, w.3));
+        let many = |w: &(&str, &str, Kind, bool)| (w.1 == word).then_some((w.2, true, w.3));
+        let known = ENGLISH.iter().find_map(|w| one(w).or_else(|| many(w)));
+        let (kind, several, can_be_small) = known?;
+        if first.is_ascii_lowercase() && !can_be_small {
+            return None;
+        }
+        // Numbered apart: "Extended Data Fig. 3".
+        let before = self.word_before(i);
+        if [
+            "supplementary",
+            "supplemental",
+            "supporting",
+            "data",
+            "extended",
+        ]
+        .contains(&before.as_str())
+        {
+            return None;
+        }
+        // Not the name of a program, "algorithm2e".
+        if first.is_ascii_lowercase() && self.c(end).is_ascii_digit() {
+            return None;
+        }
+        let stop = usize::from(self.c(end) == '.');
+        Some((kind, several, self.skip_gap(end + stop)))
+    }
+
+    /// The number of a figure, a table or the like at `i`, with these signs
+    /// between its parts: where it ends. It can be a Roman one, after a word
+    /// with a capital.
+    fn number_of_name(&self, i: usize, signs: &str, roman: bool) -> Option<usize> {
+        let ends = |end: usize| {
+            let after = self.c(end);
+            let goes_on = after.is_alphanumeric() && !is_cjk(after);
+            // "2.5.1.3", "3%"
+            let more = ".-".contains(after) && self.c(end + 1).is_ascii_digit() && signs == ".-";
+            !goes_on && !more && !"%°".contains(after)
+        };
+        if let Some(end) = self.number_with(i, signs) {
+            // Up to the number of a note.
+            let first = &self.0[i].rect;
+            let is_raised = |c: &Char| {
+                let up = first.bottom() - c.rect.bottom();
+                let is_small = c.rect.height() < 0.85 * first.height();
+                c.c.is_alphanumeric() && is_small && up > 0.12 * first.height()
+            };
+            if let Some(note) = (i..end).find(|&j| is_raised(&self.0[j])) {
+                let is_sign = self.c(note - 1) == '.';
+                return Some(note - usize::from(is_sign)).filter(|&end| end > i);
+            }
+            return Some(end).filter(|&end| ends(end) || self.0.get(end).is_some_and(is_raised));
+        }
+        let of_roman = |&j: &usize| "IVXL".contains(self.c(j));
+        let end = i + (i..self.0.len()).take_while(of_roman).take(8).count();
+        (roman && end > i && ends(end)).then_some(end)
+    }
+
+    /// Where the parts end that are named after a number at `i`: "(a)",
+    /// "(a)-(c)", "(a, b)".
+    fn parts(&self, i: usize) -> usize {
+        let part = |i: usize| -> Option<usize> {
+            if self.c(i) != '(' {
+                return None;
+            }
+            let close = (i + 1..i + 8).find(|&j| self.c(j) == ')')?;
+            let letter = |j: usize| self.c(j).is_ascii_lowercase();
+            let alone = |j: usize| !letter(j) || !letter(j - 1);
+            let is_sign = |j: usize| letter(j) || ",- ".contains(self.c(j));
+            let inside = i + 1..close;
+            (letter(i + 1) && inside.clone().all(is_sign) && inside.skip(1).all(alone))
+                .then_some(close + 1)
+        };
+        let Some(mut end) = part(i).or_else(|| part(self.skip_gap(i))) else {
+            return i;
+        };
+        while self.c(end) == '-'
+            && let Some(next) = part(end + 1)
+        {
+            end = next;
+        }
+        end
+    }
+
+    /// The boxes of what is from `from` to `to`: one for each line.
+    fn boxes(&self, from: usize, to: usize) -> Vec<Rect> {
+        let mut boxes: Vec<Rect> = Vec::new();
+        for c in self.0[from..to].iter().filter(|c| !c.is_gap) {
+            match boxes.last_mut() {
+                Some(last) if c.rect.left() >= last.left() => *last = last.union(c.rect),
+                _ => boxes.push(c.rect),
+            }
+        }
+        boxes
+    }
+
+    /// The figures, the tables, the theorems and so on named from `i` on:
+    /// "Fig. 3", "Tables 1 and 2", "图 3 和图 4". Returns where that ends.
+    fn named(&self, i: usize, found: &mut Vec<Mention>) -> Option<usize> {
+        let (kind, several, mut from) = self.name(i)?;
+        let chinese = is_cjk(self.c(i));
+        // "3-5" is one number, but after the word for several it can be a range.
+        let signs = if several { "." } else { ".-" };
+        let roman = self.c(i).is_uppercase() && matches!(kind, Kind::Figure | Kind::Table);
+        // Each from where to where, with what is said of its parts.
+        let mut numbers: Vec<(usize, usize, usize)> = Vec::new();
+        while let Some(to) = self.number_of_name(from, signs, roman) {
+            let end = if kind.has_caption() {
+                self.parts(to)
+            } else {
+                to
+            };
+            if chinese && self.is_counted(end, kind) {
+                break;
+            }
+            // "In Figs. 3 and 4, 5 lines": of a list, what comes next is told
+            // by a comma, a word or its end.
+            let after_comma = numbers.last().is_some_and(|n| {
+                let between = self.string(n.2, from).to_lowercase();
+                between.contains(',') && !between.contains("and") && !between.contains('&')
+            });
+            let next = self.skip_gap(end);
+            let next_word = self.word_after(end);
+            let goes_on = ",;.)&-".contains(self.c(next))
+                || matches!(next_word.as_str(), "and" | "or" | "to")
+                || next >= self.0.len();
+            if after_comma && !chinese && !goes_on {
+                break;
+            }
+            numbers.push((from, to, end));
+            let Some(next) = self.next_of_several(end, several, chinese) else {
+                break;
+            };
+            from = next;
+        }
+        let &(_, _, end) = numbers.last()?;
+        if self.is_of_another_paper(i, end) {
+            return Some(end);
+        }
+        for (n, &(from, to, end)) in numbers.iter().enumerate() {
+            let is_joined = |a: usize, b: usize| b == a + 1 && self.c(a) == '-';
+            let joined = if n > 0 && is_joined(numbers[n - 1].1, from) {
+                Some(self.string(numbers[n - 1].0, to))
+            } else if let Some(next) = numbers.get(n + 1)
+                && is_joined(to, next.0)
+            {
+                Some(self.string(from, next.1))
+            } else {
+                None
+            };
+            for rect in self.boxes(if n == 0 { i } else { from }, end) {
+                found.push(Mention {
+                    kind,
+                    label: label(&self.string(from, to)),
+                    joined: joined.as_deref().map(label),
+                    rect,
+                });
+            }
+        }
+        Some(end)
+    }
+
+    /// Where the next number is in a row of them, after one that ends at
+    /// `end`: "3 and 4", "3-5", "3、4".
+    fn next_of_several(&self, end: usize, several: bool, chinese: bool) -> Option<usize> {
+        let at = self.skip_gap(end);
+        if chinese {
+            let is_between = |c: char| "和与及或至到~～,".contains(c);
+            return is_between(self.c(at)).then(|| self.skip_gap(at + 1));
+        }
+        if !several {
+            // "in Tab. 1 and 2.": what ends there is not counted.
+            let is_and = self.string(at, at + 3) == "and" && self.c(at + 3).is_whitespace();
+            let next = self.skip_gap(at + 3);
+            let to = self
+                .number_with(next, ".-")
+                .filter(|_| is_and && at > end)?;
+            let is_end = to >= self.0.len() || ",;.)]".contains(self.c(to));
+            return is_end.then_some(next);
+        }
+        let mut at = at;
+        if ",-&~".contains(self.c(at)) {
+            at = self.skip_gap(at + 1);
+        } else if at == end {
+            return None;
+        }
+        for word in ["and", "or", "to", "through", "&"] {
+            let n = word.chars().count();
+            let is_here = word.chars().enumerate().all(|(n, c)| self.c(at + n) == c);
+            if is_here && self.c(at + n).is_whitespace() {
+                return Some(self.skip_gap(at + n));
+            }
+        }
+        // Something has to be between the two.
+        (at > self.skip_gap(end)).then_some(at)
+    }
+
+    /// Whether the number before `end` says how many there are of what comes
+    /// next, and is not a name: "假设 3 个目标", "代码见图 2 张".
+    fn is_counted(&self, end: usize, kind: Kind) -> bool {
+        let next = self.c(self.skip_gap(end));
+        let counts = if kind.has_caption() {
+            "张幅篇份"
+        } else {
+            "个种次条类名台部架组套点帧层维步倍项块段颗只位片路发米秒"
+        };
+        counts.contains(next) || !kind.has_caption() && next.is_ascii_alphanumeric()
+    }
+
+    /// Whether what comes after a name that begins a line, which ends at
+    /// `end`, is as after the name in a caption or at the beginning of a
+    /// theorem: `Some(true)` if it says so, `Some(false)` if it only can be.
+    /// In a sentence there is a verb or a comma.
+    fn is_title(&self, kind: Kind, end: usize) -> Option<bool> {
+        let next = self.skip_gap(end);
+        let rest: String = self.string(next, self.0.len()).to_lowercase();
+        // The rest of a table on the next page, or what is proved at the end.
+        if ["continued", "cont.", "cont'd", "(续", "续表", "restat"]
+            .iter()
+            .any(|w| rest.contains(w))
+        {
+            return None;
+        }
+        let Some(first) = self.0.get(next).filter(|c| !c.is_gap) else {
+            return Some(kind.has_caption());
+        };
+        let gap = match end.checked_sub(1).and_then(|i| self.0.get(i)) {
+            Some(last) => (first.rect.left() - last.rect.right()) / first.size.max(1.0),
+            None => 0.0,
+        };
+        let after = self.skip_gap(next + 1);
+        let then = self.c(after);
+        match first.c {
+            ':' | '：' | '∶' | '|' => Some(true),
+            // A sentence goes on small after an abbreviation.
+            '.' | '。' => Some(!then.is_ascii_lowercase()).filter(|&sure| sure),
+            '-' if next > end => (!then.is_ascii_digit()).then_some(true),
+            '(' => {
+                let is_word = then.is_uppercase() || self.c(after + 1).is_alphabetic();
+                (then == '[' || then.is_alphabetic() && is_word).then_some(true)
+            }
+            c if is_cjk(c) => {
+                let text: Vec<char> = (next..next + 3).map(|j| self.c(j)).collect();
+                if gap < 0.9 && goes_on_in_chinese(&text) {
+                    return None;
+                }
+                Some(gap >= 0.45)
+            }
+            c if c.is_ascii_uppercase() => (next > end).then_some(true),
+            // In Chinese it can be the name of something.
+            c if c.is_ascii_lowercase() && is_cjk(self.c(self.skip_gap(0))) => Some(false),
+            c if c.is_ascii_lowercase() || ",;)".contains(c) => None,
+            // A number, or a formula.
+            _ => (next > end).then_some(false),
+        }
+    }
+
+    /// Whether what is named from `i` to `end` is in another paper: "Fig. 3
+    /// of [12]", "[12], Fig. 3", "(Smith, 2015, Fig. 3)", "文献[12]的图 3".
+    fn is_of_another_paper(&self, i: usize, end: usize) -> bool {
+        if self.is_elsewhere(end) {
+            return true;
+        }
+        // "Fig. 3 of Smith", but not "Theorem 3 of Section 2".
+        if ["of", "in", "from"].contains(&self.word_after(end).as_str()) {
+            let next = self.skip_gap(self.skip_gap(self.skip_gap(end)) + 1);
+            let start = (next..self.0.len()).find(|&j| self.0[j].is_gap);
+            let start = start.map(|j| self.skip_gap(j));
+            if let Some(start) = start
+                && self.c(start).is_ascii_uppercase()
+                && self.c(start + 1).is_alphabetic()
+                && !HERE.contains(&self.word_after(start).as_str())
+            {
+                return true;
+            }
+        }
+        let mut before = (0..i).rev().filter(|&j| !self.0[j].is_gap);
+        let mut before = before.by_ref().map(|j| self.c(j)).peekable();
+        while before.next_if(|&c| "中的里内,".contains(c)).is_some() {}
+        if before.next() == Some(']') {
+            return true;
+        }
+        // In the brackets of a source by its year.
+        let open = (0..i).rev().take(MAX_IN_BRACKETS);
+        let open = open
+            .take_while(|&j| self.c(j) != ')')
+            .find(|&j| self.c(j) == '(');
+        open.is_some_and(|open| {
+            let inside: String = self.string(open, i);
+            let mut words = inside.split(|c: char| !c.is_ascii_digit());
+            words.any(|w| w.len() == 4 && (w.starts_with("19") || w.starts_with("20")))
+        })
     }
 
     /// Whether there is 式 before `i`: a formula, and not a mode or a form,
@@ -425,6 +803,100 @@ impl Text {
         self.c(next) == '[' || self.word_after(next).starts_with("ref")
     }
 }
+
+/// The words for what has a number: for one, for several, what it is, and
+/// whether it can be written small. "for example 3" is not one.
+const ENGLISH: [(&str, &str, Kind, bool); 22] = [
+    ("fig", "figs", Kind::Figure, true),
+    ("figure", "figures", Kind::Figure, true),
+    ("table", "tables", Kind::Table, true),
+    ("tab", "tabs", Kind::Table, false),
+    ("algorithm", "algorithms", Kind::Algorithm, true),
+    ("alg", "algs", Kind::Algorithm, false),
+    ("theorem", "theorems", Kind::Theorem, true),
+    ("thm", "thms", Kind::Theorem, false),
+    ("lemma", "lemmas", Kind::Lemma, true),
+    ("lemma", "lemmata", Kind::Lemma, true),
+    ("proposition", "propositions", Kind::Proposition, true),
+    ("prop", "props", Kind::Proposition, false),
+    ("corollary", "corollaries", Kind::Corollary, true),
+    ("cor", "cors", Kind::Corollary, false),
+    ("definition", "definitions", Kind::Definition, false),
+    ("def", "defs", Kind::Definition, false),
+    ("assumption", "assumptions", Kind::Assumption, false),
+    ("remark", "remarks", Kind::Remark, false),
+    ("example", "examples", Kind::Example, false),
+    ("property", "properties", Kind::Property, false),
+    ("claim", "claims", Kind::Claim, false),
+    ("conjecture", "conjectures", Kind::Conjecture, false),
+];
+const CHINESE: [(Kind, &[&str]); 14] = [
+    (Kind::Figure, &["图", "圖", "図"]),
+    (Kind::Table, &["表"]),
+    (Kind::Algorithm, &["算法", "演算法"]),
+    (Kind::Theorem, &["定理"]),
+    (Kind::Lemma, &["引理"]),
+    (Kind::Proposition, &["命题", "命題"]),
+    (Kind::Corollary, &["推论", "推論"]),
+    (Kind::Definition, &["定义", "定義"]),
+    (Kind::Assumption, &["假设", "假設"]),
+    (Kind::Remark, &["备注", "注记", "注"]),
+    (Kind::Example, &["例"]),
+    (Kind::Property, &["性质", "性質"]),
+    (Kind::Claim, &["断言"]),
+    (Kind::Conjecture, &["猜想"]),
+];
+
+/// Whether `word` is a word of its own after what is `before` it, the last
+/// character first: 图 is, after 如, and it is not in 地图. "发表 3 篇"
+/// has no table in it.
+fn can_come_before(before: &str, word: &str) -> bool {
+    let mut chars = before.chars();
+    let (last, one_before) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
+    match word {
+        "图" | "圖" | "図" => {
+            !"地附视截草蓝略企意框程构谱热方点版拼贴绘作制像底原子云波".contains(last)
+        }
+        "表" => {
+            !"代发列报仪钟手外年图课格附录量".contains(last) && (one_before, last) != ('数', '据')
+        }
+        "例" | "注" => !is_cjk(last) || "见如由在和与对是从按据及、".contains(last),
+        _ => true,
+    }
+}
+
+/// Whether the characters after "图 3" go on with a sentence, not with the
+/// words of a caption: "图 3 给出了", but not "图 3 中心频率".
+fn goes_on_in_chinese(text: &[char]) -> bool {
+    let text: String = text.iter().collect();
+    const VERBS: [&str; 42] = [
+        "所示", "给出", "展示", "显示", "表明", "说明", "列出", "总结", "反映", "画出", "描述",
+        "绘制", "示出", "呈现", "提供", "可以", "可知", "可得", "可看", "可见", "对应", "分别",
+        "是", "为", "的", "和", "与", "及", "或", "则", "将", "也", "还", "都", "我们", "知", "、",
+        ",", "，", "。", "成立", "得",
+    ];
+    // 中 is the first character of many words: here it is one of its own.
+    const AFTER_IN: &str = "可的,，给我展显看为所还也将分列每各是有不左右上下红蓝黑绿虚实 ";
+    let is_in = text.starts_with('中') && text.chars().nth(1).is_none_or(|c| AFTER_IN.contains(c));
+    let is_verb = VERBS.iter().any(|w| text.starts_with(w));
+    is_in || is_verb && !text.starts_with("可见光")
+}
+
+/// Parts of the paper itself: "Theorem 3 of Section 2".
+const HERE: [&str; 12] = [
+    "section",
+    "sections",
+    "sec",
+    "chapter",
+    "part",
+    "appendix",
+    "fig",
+    "figure",
+    "table",
+    "algorithm",
+    "eq",
+    "equation",
+];
 
 /// Before the number of an equation, and hardly ever before that of an item.
 const BEFORE: [&str; 40] = [
@@ -577,6 +1049,8 @@ pub struct Marks {
     lines: usize,
     /// The numbers of the equations, and whether they are at the right.
     equations: Vec<(String, Rect, bool)>,
+    /// The captions, and where theorems and the like begin.
+    names: Vec<Name>,
 }
 
 impl Marks {
@@ -591,8 +1065,149 @@ impl Marks {
                 .into_iter()
                 .map(|(n, r, right)| (label(&n), r, right))
                 .collect(),
+            names: names_on(page.lines),
         }
     }
+}
+
+/// A line that begins with the name of a figure, a theorem or the like, and
+/// is where that is.
+#[derive(Clone, Debug, PartialEq)]
+struct Name {
+    kind: Kind,
+    label: String,
+    /// The box of the name: "Fig. 3".
+    rect: Rect,
+    /// What comes after it says so. Otherwise there has to be a figure or a
+    /// table with it.
+    is_sure: bool,
+    is_chinese: bool,
+    /// How the words after it begin.
+    title: String,
+}
+
+fn names_on(lines: &[Line]) -> Vec<Name> {
+    let found = lines.iter().enumerate();
+    let found: Vec<(Name, bool)> = found.filter_map(|(i, _)| name_on(lines, i)).collect();
+    // The list of the figures at the front: its entries have dots before the
+    // number of the page, if not all of them on their first line.
+    let is_list = found.iter().any(|(_, is_listed)| *is_listed);
+    let is_there = |(n, is_listed): &(Name, bool)| !is_listed && !(is_list && n.kind.has_caption());
+    let found = found.into_iter().filter(is_there);
+    found.map(|(name, _)| name).collect()
+}
+
+/// The name that line `i` begins with, if that is where the figure, the
+/// theorem and so on is, and whether it is an entry of a list of them.
+fn name_on(lines: &[Line], i: usize) -> Option<(Name, bool)> {
+    let l = &lines[i];
+    if !l.is_level() || l.mono {
+        return None;
+    }
+    let text = Text::of(std::slice::from_ref(l));
+    let start = text.skip_gap(0);
+    let (kind, several, from) = text.name(start)?;
+    if several || text.c(start).is_ascii_lowercase() {
+        return None;
+    }
+    let roman = matches!(kind, Kind::Figure | Kind::Table);
+    let end = text.number_of_name(from, ".-", roman)?;
+    let name = |is_sure| Name {
+        kind,
+        label: label(&text.string(from, end)),
+        rect: text.hull(start, end),
+        is_sure,
+        is_chinese: is_cjk(text.c(start)),
+        title: text
+            .string(end, text.0.len())
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(30)
+            .collect(),
+    };
+    if is_listed(lines, i) {
+        return Some((name(false), true));
+    }
+    let is_sure = text.is_title(kind, end)?;
+    if goes_on_from_above(lines, i) {
+        return None;
+    }
+    Some((name(is_sure), false))
+}
+
+/// Whether a line has the number of a page at its far end, with dots or a
+/// wide gap before that.
+fn is_listed(lines: &[Line], i: usize) -> bool {
+    let l = &lines[i];
+    let near = &lines[i.saturating_sub(2)..lines.len().min(i + 3)];
+    let mut after = near
+        .iter()
+        .filter(|o| o.is_beside(l) && o.rect.left() > l.rect.right() - 1.0);
+    l.has_leader() || after.any(|o| o.has_leader())
+}
+
+/// What a line begins with the name of, and whether that is in Chinese.
+fn name_of(l: &Line) -> Option<(Kind, bool)> {
+    let text = Text::of(std::slice::from_ref(l));
+    let start = text.skip_gap(0);
+    let (kind, _, _) = text.name(start)?;
+    Some((kind, is_cjk(text.c(start))))
+}
+
+/// Whether a line is one of a paragraph that begins further up.
+fn goes_on_from_above(lines: &[Line], i: usize) -> bool {
+    let l = &lines[i];
+    let size = l.size;
+    // The one before it, if both are in one block.
+    let before = i.checked_sub(1).map(|j| &lines[j]);
+    let before = before.filter(|o| !o.ends_block);
+    // What is one line to the reader can be in pieces. Two captions can be
+    // side by side, though.
+    let is_piece = |o: &&Line| {
+        let gap = l.rect.left() - o.rect.right();
+        o.is_beside(l) && (0.0..3.0 * size).contains(&gap) && name_of(o).is_none()
+    };
+    if before.as_ref().is_some_and(is_piece) {
+        return true;
+    }
+    // The row next above it.
+    let is_above = |o: &&Line| {
+        let step = l.rect.bottom() - o.rect.bottom();
+        let is_next = (0.5 * size..1.45 * size).contains(&step);
+        o.is_level() && is_next && (o.size - size).abs() < 0.15 * size
+    };
+    let row = lines[i.saturating_sub(12)..i].iter().filter(is_above);
+    let row: Vec<&Line> = row.collect();
+    let above = row.iter().fold(Rect::NOTHING, |r, o| r.union(o.rect));
+    let is_over = above.left() < l.rect.right() && above.right() > l.rect.left();
+    let indent = l.rect.left() - above.left();
+    let last = row
+        .iter()
+        .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()));
+    // What is short can be of a figure, if it is somewhere else.
+    let is_text =
+        |o: &&&Line| above.width() > 10.0 * size || !o.ends_block && indent.abs() < 3.0 * size;
+    let Some(last) = last.filter(|o| is_over && is_text(o)) else {
+        // A paragraph with more room between its lines.
+        return before.is_some_and(|o| o.is_prose() && !o.is_beside(l));
+    };
+    // The same caption in another language.
+    let names = name_of(l).zip(row.iter().find_map(|o| name_of(o)));
+    if names.is_some_and(|(own, other)| own.0 == other.0 && own.1 != other.1) {
+        return false;
+    }
+    // The first line of a paragraph is set in.
+    if indent > 0.7 * size {
+        let below = lines[i + 1..].iter().take(2).find(|o| !o.is_beside(l));
+        return below.is_some_and(|b| b.is_prose() && b.rect.left() > l.rect.left() - 0.5 * size);
+    }
+    // Or the one above it ends early, with a full stop.
+    let around = &lines[i.saturating_sub(6)..lines.len().min(i + 4)];
+    let prose = around.iter().filter(|o| o.is_prose());
+    let edge = prose.map(|o| o.rect.right()).fold(l.rect.right(), f32::max);
+    let mut shown = last.glyphs.iter().rev().map(|g| g.c);
+    let end = shown.find(|c| !c.is_whitespace()).unwrap_or(' ');
+    !(".。:：!?".contains(end) && above.right() < edge - 2.0 * size)
 }
 
 fn sign_of(lines: &[Line], i: usize, l: &Line) -> Option<Sign> {
@@ -672,14 +1287,21 @@ pub struct Index {
     lists: Vec<List>,
     /// By their label: the page and the box of the number.
     equations: HashMap<String, Vec<(usize, Rect)>>,
+    /// What has a name: None if there are several of that name.
+    names: HashMap<(Kind, String), Option<Place>>,
 }
 
-/// Where the number is that a mention is about: that of the equation, or the
-/// beginning of the entry.
+/// Where the number is that a mention is about: that of the equation, the
+/// beginning of the entry, or the name in the caption.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub page: usize,
     pub number: Rect,
+    /// The name below that in another language.
+    pub other: Option<Rect>,
+    /// Not so if it only looks like a caption: there has to be a figure or a
+    /// table with it.
+    pub is_sure: bool,
 }
 
 impl Index {
@@ -698,6 +1320,7 @@ impl Index {
         Index {
             lists: lists(pages),
             equations,
+            names: names(pages),
         }
     }
 
@@ -706,21 +1329,44 @@ impl Index {
     pub fn find(&self, page: usize, mention: &Mention) -> Option<Place> {
         match mention.kind {
             Kind::Entry => self.entry(page, mention),
-            Kind::Equation => {
-                let places = self.equations.get(&mention.label)?;
-                let [(there, number)] = places.as_slice() else {
-                    return None;
-                };
-                // Not the number itself.
-                if *there == page && number.intersects(mention.rect) {
-                    return None;
-                }
-                Some(Place {
-                    page: *there,
-                    number: *number,
-                })
-            }
+            Kind::Equation => self.equation(page, mention),
+            _ => self.name(page, mention),
         }
+    }
+
+    fn equation(&self, page: usize, mention: &Mention) -> Option<Place> {
+        let places = self.equations.get(&mention.label)?;
+        let [(there, number)] = places.as_slice() else {
+            return None;
+        };
+        // Not the number itself.
+        if *there == page && number.intersects(mention.rect) {
+            return None;
+        }
+        Some(Place {
+            page: *there,
+            number: *number,
+            other: None,
+            is_sure: true,
+        })
+    }
+
+    fn name(&self, page: usize, mention: &Mention) -> Option<Place> {
+        let get = |label: &str| self.names.get(&(mention.kind, label.to_owned()));
+        // "3-5", or 3 of it; "3a", or the part a of 3.
+        let whole = mention.joined.as_deref().and_then(get);
+        let part = || {
+            let number = mention
+                .label
+                .trim_end_matches(|c: char| c.is_ascii_lowercase());
+            get(number).filter(|_| mention.kind.has_caption())
+        };
+        let place = whole.or_else(|| get(&mention.label)).or_else(part);
+        let place = place.copied().flatten()?;
+        // Not the name itself.
+        let is_here = |r: Rect| r.intersects(mention.rect);
+        let is_own = is_here(place.number) || place.other.is_some_and(is_here);
+        (place.page != page || !is_own).then_some(place)
     }
 
     fn entry(&self, page: usize, mention: &Mention) -> Option<Place> {
@@ -744,8 +1390,58 @@ impl Index {
         Some(Place {
             page: there,
             number,
+            other: None,
+            is_sure: true,
         })
     }
+}
+
+/// Where everything is that has a name.
+fn names(pages: &[Marks]) -> HashMap<(Kind, String), Option<Place>> {
+    let mut found: HashMap<(Kind, String), Vec<(usize, &Name)>> = HashMap::new();
+    for (page, marks) in pages.iter().enumerate() {
+        for n in &marks.names {
+            let places = found.entry((n.kind, n.label.clone())).or_default();
+            places.push((page, n));
+        }
+    }
+    let found = found.into_iter();
+    found.map(|(name, places)| (name, one_of(places))).collect()
+}
+
+/// The one place, of several that begin with the same name, that has it.
+fn one_of(mut places: Vec<(usize, &Name)>) -> Option<Place> {
+    // A caption in two languages, one below the other.
+    let is_other = |(a, m): &(usize, &Name), (b, n): &(usize, &Name)| {
+        let down = n.rect.top() - m.rect.top();
+        a == b && m.is_chinese != n.is_chinese && (0.0..5.0 * m.rect.height()).contains(&down)
+    };
+    let mut others = Vec::new();
+    let mut i = 0;
+    while i + 1 < places.len() {
+        if is_other(&places[i], &places[i + 1]) {
+            others.push((places[i].1.rect, places.remove(i + 1).1.rect));
+        }
+        i += 1;
+    }
+    // What only looks like one does not count beside one that is.
+    if places.iter().any(|p| p.1.is_sure) {
+        places.retain(|p| p.1.is_sure);
+    }
+    // A table that goes on on the next page has its caption there again, and
+    // a theorem that is proved at the end is there again.
+    let (page, first) = places[0];
+    let is_same = |(_, n): &(usize, &Name)| n.title == first.title && n.title.chars().count() > 5;
+    if !places[1..].iter().all(is_same) {
+        return None;
+    }
+    let other = others.iter().find(|(rect, _)| *rect == first.rect);
+    Some(Place {
+        page,
+        number: first.rect,
+        other: other.map(|(_, other)| *other),
+        is_sure: first.is_sure || other.is_some(),
+    })
 }
 
 /// A number of an entry, or what looks like one.
@@ -879,6 +1575,7 @@ mod tests {
         let shown = all_in(&lines).into_iter().map(|m| match m.kind {
             Kind::Entry => format!("[{}]", m.label),
             Kind::Equation => format!("({})", m.label),
+            kind => format!("{kind:?}-{}", m.label),
         });
         shown.collect::<Vec<_>>().join(" ")
     }
@@ -956,6 +1653,216 @@ mod tests {
         assert_eq!(mentions(&["as is shown in", "(3) for all"]), "(3)");
     }
 
+    /// Figures, tables, theorems and so on, by their names.
+    #[test]
+    fn names_with_a_number() {
+        for (text, expected) in [
+            ("as Fig. 3 shows", "Figure-3"),
+            ("Figure 3.2 and Table 4", "Figure-3.2 Table-4"),
+            ("in Fig.3a, in Fig. 3(b)", "Figure-3a Figure-3"),
+            ("in Figs. 3 and 4", "Figure-3 Figure-4"),
+            ("in Figs. 3, 4, and 5(a)–(c)", "Figure-3 Figure-4 Figure-5"),
+            ("in Figures 3–5", "Figure-3 Figure-5"),
+            ("in Tab. 1 and 2.", "Table-1 Table-2"),
+            ("Table IV shows", "Table-IV"),
+            ("Tables I and II show", "Table-I Table-II"),
+            ("the table 2 shows", "Table-2"),
+            ("by Theorem 2.1, Lemma 3", "Theorem-2.1 Lemma-3"),
+            ("Lemmas A.1 and A.2", "Lemma-A.1 Lemma-A.2"),
+            ("Theorem 3 of Section 2", "Theorem-3"),
+            ("Theorem 1', which", "Theorem-1'"),
+            ("see Algorithm 2 for", "Algorithm-2"),
+            ("如图3所示", "Figure-3"),
+            ("由图 3-2（a）可见", "Figure-3-2"),
+            ("图1、图2和图3", "Figure-1 Figure-2 Figure-3"),
+            ("图1和2给出", "Figure-1 Figure-2"),
+            ("见表 2～4。", "Table-2 Table-4"),
+            ("根据表2.1得到", "Table-2.1"),
+            ("由定理1和引理2可知", "Theorem-1 Lemma-2"),
+            ("满足假设2，见例3", "Assumption-2 Example-3"),
+            // Numbers of what is counted, and parts of other words.
+            ("In Figs. 3 and 4, 5 lines", "Figure-3 Figure-4"),
+            ("In Fig. 3, 5 lines", "Figure-3"),
+            ("In Fig. 3 and 5 other ones", "Figure-3"),
+            ("for example 3 of them", ""),
+            ("the package algorithm2e is", ""),
+            ("Table 3% of", ""),
+            ("Table 2015 in", ""),
+            ("prefigure 3 and", ""),
+            ("地图3上，流程图 2", ""),
+            ("发表2篇，代表3个，数据表4", ""),
+            ("假设3个目标，假设 3 dB", ""),
+            ("比例3，例如3", ""),
+            // Of another paper, or numbered apart.
+            ("Fig. 3 of [12] shows", "[12]"),
+            ("by [12, Theorem 3] it", "[12]"),
+            ("in [12], Fig. 3 shows", "[12]"),
+            ("文献[12]中的图3", "[12]"),
+            ("Fig. 3 of Smith et al.", ""),
+            ("(Smith, 2015, Fig. 3)", ""),
+            ("Supplementary Fig. 3 has", ""),
+        ] {
+            assert_eq!(mentions(&[text]), expected, "{text}");
+        }
+        // Over the end of a line: each part of it is there.
+        assert_eq!(
+            mentions(&["as shown in Fig.", "3 and so"]),
+            "Figure-3 Figure-3"
+        );
+        assert_eq!(mentions(&["by Theo-", "rem 3 it"]), "Theorem-3 Theorem-3");
+        assert_eq!(mentions(&["由定", "理3可知"]), "Theorem-3 Theorem-3");
+        assert_eq!(mentions(&["见图3-", "2a。"]), "Figure-3-2a Figure-3-2a");
+        // "3-5" may be one number, or a range.
+        let page = [line("in Figs. 3-5 it", 0.0, 100.0)];
+        let joined: Vec<_> = all_in(&page).into_iter().map(|m| m.joined).collect();
+        assert_eq!(joined, [Some("3-5".to_owned()), Some("3-5".to_owned())]);
+        // The number of a note is not a part of it.
+        let mut note = line("as in Fig. 4.12 it", 0.0, 100.0);
+        for glyph in &mut note.glyphs[13..15] {
+            glyph.rect = Rect::from_min_size(glyph.rect.min, vec2(4.0, 6.0));
+        }
+        assert_eq!(all_in(&[note])[0].label, "4");
+    }
+
+    /// The names that lines begin with where a figure, a theorem and so on
+    /// is: those that are certain, and those that may be.
+    fn names(lines: &[Line]) -> String {
+        let shown = names_on(lines).into_iter().map(|n| {
+            let doubt = if n.is_sure { "" } else { "?" };
+            format!("{:?}-{}{doubt}", n.kind, n.label)
+        });
+        shown.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn captions_and_theorems() {
+        for (text, expected) in [
+            ("Figure 3: A fox", "Figure-3"),
+            ("Fig. 3. A fox", "Figure-3"),
+            ("Fig. 3 A fox", "Figure-3"),
+            ("Fig. 3 (Color online) A fox", "Figure-3"),
+            ("Fig. 3 – 3D foxes", ""),
+            ("Fig. 3 – “Foxes”", "Figure-3"),
+            ("TABLE IV", "Table-IV"),
+            ("Table 3", "Table-3"),
+            ("Theorem 3. Let x be", "Theorem-3"),
+            ("Theorem 3 Let x be", "Theorem-3"),
+            ("Theorem 3 (Fox). Let x be", "Theorem-3"),
+            ("Theorem 3 ([4]). Let x be", "Theorem-3"),
+            ("Algorithm 1 OMP", "Algorithm-1"),
+            ("图3-2：狐狸", "Figure-3-2"),
+            ("图3 狐狸和狗", "Figure-3"),
+            ("图3狐狸和狗", "Figure-3?"),
+            ("图3 中心频率", "Figure-3"),
+            ("定理3 设", "Theorem-3"),
+            // Sentences.
+            ("Figure 3 shows a fox", ""),
+            ("Fig. 3, however, shows", ""),
+            ("Fig. 3(a) shows a fox", ""),
+            ("Figures 3 and 4 show", ""),
+            ("Theorem 3 is proved", ""),
+            ("Theorem 3) and so on", ""),
+            ("图3给出了狐狸", ""),
+            ("图3 给出了狐狸", ""),
+            ("图3中的狐狸", ""),
+            ("图3和图4", ""),
+            // On the next page.
+            ("Table 3 (continued)", ""),
+            ("表3（续）", ""),
+            ("Theorem 3 (Restated). Let x", ""),
+        ] {
+            assert_eq!(names(&[line(text, 50.0, 100.0)]), expected, "{text}");
+        }
+    }
+
+    /// A sentence in a paragraph can begin with a name at the beginning of a
+    /// line.
+    #[test]
+    fn names_within_a_paragraph() {
+        let row = |text: &str, x: f32, n: usize| line(text, x, 100.0 + 12.0 * n as f32);
+        const FULL: &str = "The quick brown fox jumps over the lazy dog, as is shown in";
+        const NEXT: &str = "Theorem 3. The quick brown fox jumps over the lazy dog, and";
+        let paragraph = [row(FULL, 50.0, 0), row(NEXT, 50.0, 1), row(FULL, 50.0, 2)];
+        assert_eq!(names(&paragraph), "");
+        // A paragraph of its own: set in, after a gap, or after a short line.
+        let indented = [row(FULL, 50.0, 0), row(NEXT, 60.0, 1), row(FULL, 50.0, 2)];
+        assert_eq!(names(&indented), "Theorem-3");
+        let mut apart = [row(FULL, 50.0, 0), row(NEXT, 50.0, 2), row(FULL, 50.0, 3)];
+        apart[0].ends_block = true;
+        assert_eq!(names(&apart), "Theorem-3");
+        let after = [
+            row("ends here.", 50.0, 0),
+            row(NEXT, 50.0, 1),
+            row(FULL, 50.0, 2),
+        ];
+        assert_eq!(names(&after), "Theorem-3");
+        // In pieces, where there are wide gaps.
+        let pieces = [row(&FULL[..20], 50.0, 0), row("Lemma 3. The", 162.0, 0)];
+        assert_eq!(names(&pieces), "");
+        // Two captions side by side.
+        let two = [
+            row("Figure 3: A fox", 50.0, 0),
+            row("Figure 4: A dog", 140.0, 0),
+        ];
+        assert_eq!(names(&two), "Figure-3 Figure-4");
+        // The list of the figures.
+        let listed = [
+            row("Figure 1: A fox .......... 3", 50.0, 0),
+            row("Figure 2: A dog that has a long", 50.0, 1),
+            row("caption .................. 4", 60.0, 2),
+        ];
+        assert_eq!(names(&listed), "");
+    }
+
+    #[test]
+    fn where_the_names_are() {
+        let page = |lines: &[(&str, f32)]| {
+            let lines: Vec<Line> = lines.iter().map(|(t, y)| line(t, 50.0, *y)).collect();
+            Marks::of(&Scene {
+                size: vec2(400.0, 600.0),
+                lines: &lines,
+                drawn: &[],
+            })
+        };
+        let index = Index::new(&[
+            page(&[("Fig. 1. A fox", 100.0), ("Fig. 2. A dog", 200.0)]),
+            page(&[("Table 1: Foxes and dogs", 100.0), ("Fig. 3. A cat", 200.0)]),
+            // The same table goes on, and another figure has the same number.
+            page(&[("Table 1: Foxes and dogs", 100.0), ("Fig. 3. A cow", 200.0)]),
+            page(&[("图4-1 狐狸", 100.0), ("Fig. 4-1 A fox", 112.0)]),
+        ]);
+        let find = |on: usize, kind: Kind, label: &str, joined: Option<&str>, y: f32| {
+            let mention = Mention {
+                kind,
+                label: label.into(),
+                joined: joined.map(str::to_owned),
+                rect: Rect::from_min_size(pos2(60.0, y), vec2(5.0, 10.0)),
+            };
+            let place = index.find(on, &mention)?;
+            Some((place.page, place.number.top() as i32))
+        };
+        assert_eq!(find(1, Kind::Figure, "1", None, 300.0), Some((0, 100)));
+        assert_eq!(find(1, Kind::Figure, "2b", None, 300.0), Some((0, 200)));
+        assert_eq!(find(0, Kind::Table, "1", None, 300.0), Some((1, 100)));
+        assert_eq!(find(0, Kind::Figure, "3", None, 300.0), None);
+        assert_eq!(find(0, Kind::Figure, "9", None, 300.0), None);
+        assert_eq!(find(0, Kind::Algorithm, "1", None, 300.0), None);
+        // "Figs. 4-1" and "Figs. 1-2".
+        assert_eq!(
+            find(0, Kind::Figure, "1", Some("4-1"), 300.0),
+            Some((3, 100))
+        );
+        assert_eq!(
+            find(0, Kind::Figure, "2", Some("1-2"), 300.0),
+            Some((0, 200))
+        );
+        // Not from its own caption, in either language.
+        assert_eq!(find(0, Kind::Figure, "1", None, 100.0), None);
+        assert_eq!(find(3, Kind::Figure, "4-1", None, 112.0), None);
+        // From where the table goes on, to where it begins.
+        assert_eq!(find(2, Kind::Table, "1", None, 100.0), Some((1, 100)));
+    }
+
     /// The pointer has to be on the number: of several, on that one.
     #[test]
     fn the_number_at_a_place() {
@@ -996,6 +1903,7 @@ mod tests {
         let mention = Mention {
             kind: Kind::Entry,
             label: label.into(),
+            joined: None,
             rect: Rect::from_min_size(pos2(200.0, 1.0), vec2(5.0, 10.0)),
         };
         let place = index.find(page, &mention)?;
@@ -1073,6 +1981,7 @@ mod tests {
             let mention = Mention {
                 kind: Kind::Equation,
                 label: label.into(),
+                joined: None,
                 rect: rect(x),
             };
             index.find(on, &mention).map(|p| p.page)

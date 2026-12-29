@@ -3295,6 +3295,29 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Neither do the names of figures, tables and theorems need links.
+    #[test]
+    fn names_without_links_have_a_card() {
+        let mut w = Window::new(Message::Open {
+            pdf: fixture("named.pdf"),
+        });
+        w.until(shows(&fixture("named.pdf")));
+        w.until(|app| app.tabs[0].knows_page(0) && !app.tabs[0].waits());
+        for (words, page) in [
+            ("drawn in Fig. 1", 0),
+            ("Figs. 2 and 3", 2),
+            ("sizes are in Table 1", 0),
+            ("By Theorem 1", 0),
+        ] {
+            let at = w.on_pages(w.tab().end_of_words(0, words).expect(words));
+            w.frame(vec![pointer(at.x, at.y)]);
+            w.until(|app| app.tabs[0].card_shown().is_some());
+            assert_eq!(w.tab().card_page(), Some(page), "{words}");
+            w.frame(vec![pointer(3.0, 490.0)]);
+            w.until(|app| app.tabs[0].card_shown().is_none());
+        }
+    }
+
     /// The button at the foot of a card.
     fn button_of(card: Rect) -> egui::Pos2 {
         card.right_bottom() - vec2(14.0, 12.0)
