@@ -1965,9 +1965,10 @@ impl Tab {
         {
             sh.toggle_outline();
         }
-        if IconButton::new(chrome, Icon::Open, "Open a PDF (Ctrl+O)")
-            .show(left)
-            .clicked()
+        if sh.opens
+            && IconButton::new(chrome, Icon::Open, "Open a PDF (Ctrl+O)")
+                .show(left)
+                .clicked()
         {
             sh.asked.push(Action::OpenDialog);
         }

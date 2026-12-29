@@ -96,7 +96,8 @@ impl Reader {
     /// its options that the pages need so.
     pub fn new(program: &str, ctx: &egui::Context, kept: (Store, Settings)) -> Reader {
         app::set_up(ctx);
-        let (sh, outcome_rx) = Shared::new(program, ctx, Editor::default(), kept);
+        let (mut sh, outcome_rx) = Shared::new(program, ctx, Editor::default(), kept);
+        sh.opens = false;
         Reader {
             sh,
             docs: Vec::new(),
@@ -349,7 +350,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use egui::{Event, PointerButton, Pos2, Rect, Vec2, vec2};
+    use egui::{Event, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 
     use super::*;
 
@@ -590,6 +591,21 @@ mod tests {
         p.key(Modifiers::COMMAND, Key::F);
         p.frame(vec![Event::Text("the".into())]);
         p.until(|p| p.tab().has_searched());
+    }
+
+    /// It is the program that opens files, so the toolbar has no button for it.
+    #[test]
+    fn every_button_does_something() {
+        let mut p = Program::with("outline.pdf");
+        let left = p.on_pages(Vec2::ZERO).x;
+        let mut hits = 0;
+        for x in (0..120).step_by(12) {
+            let before = p.reader.sh.settings.outline;
+            p.click(pos2(left + x as f32, 20.0));
+            hits += usize::from(p.reader.sh.settings.outline != before);
+        }
+        assert!(hits > 0, "the clicks are on the toolbar");
+        assert!(p.reader.sh.asked.is_empty());
     }
 
     /// Keys typed in a text box of the program, or while a dialog of it is

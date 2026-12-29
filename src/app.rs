@@ -101,6 +101,9 @@ pub struct Shared {
     pub loading: bool,
     /// The wheel does not zoom in this frame.
     pub no_zoom: bool,
+    /// There is a button to open a file. Not in another program: it opens
+    /// them itself.
+    pub opens: bool,
     pub asked: Vec<Action>,
     /// Escape and the arrows are for a menu that is open or for what has
     /// the keyboard, not for the pages.
@@ -266,6 +269,7 @@ impl Shared {
             ids: Arc::new(AtomicU64::new(1)),
             loading: false,
             no_zoom: false,
+            opens: true,
             asked: Vec::new(),
             keys_taken: false,
         };
