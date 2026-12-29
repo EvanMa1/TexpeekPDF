@@ -422,6 +422,8 @@ mod tests {
         /// It has the outline in a column of its own on the right, drawn
         /// before the pages or after them.
         outline: Option<Turn>,
+        /// How wide the pages and what is over them may become.
+        most: f32,
         /// How wide its own button at the start of the toolbar is, if it has
         /// one, and how often that was pressed.
         button: f32,
@@ -514,6 +516,7 @@ mod tests {
                 types: false,
                 has_dialog: false,
                 outline: None,
+                most: f32::INFINITY,
                 button: 0.0,
                 presses: 0,
                 goes_on: false,
@@ -556,7 +559,11 @@ mod tests {
                         let left = ui.available_rect_before_wrap().with_max_x(COLUMN.left());
                         ui.new_child(egui::UiBuilder::new().max_rect(left))
                     }
-                    None => ui.new_child(egui::UiBuilder::new()),
+                    None => {
+                        let mut left = ui.available_rect_before_wrap();
+                        left.max.x = left.max.x.min(left.min.x + self.most);
+                        ui.new_child(egui::UiBuilder::new().max_rect(left))
+                    }
                 };
                 if let (Some(Turn::Before), Some(id)) = (self.outline, self.shown) {
                     self.reader.outline_ui(id, &mut column);
@@ -572,7 +579,7 @@ mod tests {
                 if self.button > 0.0 {
                     let at = pages.max_rect().min + vec2(8.0, 6.0);
                     let rect = Rect::from_min_size(at, vec2(self.button, 28.0));
-                    let button = pages.put(rect, egui::Button::new("mine"));
+                    let button = pages.put(rect, egui::Button::new(""));
                     self.presses += usize::from(button.clicked());
                 }
                 if let (Some(Turn::After), Some(id)) = (self.outline, self.shown) {
@@ -906,6 +913,50 @@ mod tests {
         p.rest();
         let first = COLUMN.left() - p.tab().view_size().x + 8.0;
         assert!(p.text_rect("/ 5").unwrap().left() > first + p.button);
+    }
+
+    /// Whatever room there is, nothing in the toolbar lies on something else,
+    /// and the page number is always there.
+    #[test]
+    fn the_toolbar_has_what_there_is_room_for() {
+        let mut p = Program::with("outline.pdf");
+        let left = p.on_pages(Vec2::ZERO).x;
+        p.reader.set_sidebar(false);
+        for button in [0.0, 32.0, 150.0] {
+            let mut counts = Vec::new();
+            p.button = button;
+            p.reader.set_bar_start(button);
+            for width in (130..=700)
+                .step_by(10)
+                .filter(|w| *w as f32 > button + 90.0)
+            {
+                p.most = width as f32;
+                p.frame(Vec::new());
+                p.frame(Vec::new());
+                let bar = Rect::from_min_size(pos2(left, 0.0), vec2(p.most, 41.0));
+                let on_bar = |r: &Rect| (10.0..30.0).contains(&r.height()) && bar.intersects(*r);
+                let mut rects: Vec<Rect> = p.ctx.viewport(|v| {
+                    let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w);
+                    all.map(|w| w.rect).filter(on_bar).collect()
+                });
+                // A text box is there twice.
+                rects.dedup_by(|a, b| a.center().distance(b.center()) < 1.0);
+                let of = p.text_rect("/ 5").unwrap();
+                assert!(bar.contains_rect(of), "{width} {button}");
+                for (i, a) in rects.iter().enumerate() {
+                    assert!(bar.contains_rect(*a), "{width} {button}: {a}");
+                    let mut others = rects[i + 1..].iter().chain([&of]);
+                    let on_it = others.find(|b| a.shrink(0.5).intersects(**b));
+                    assert!(on_it.is_none(), "{width} {button}: {a} and {on_it:?}");
+                }
+                counts.push(rects.len() - usize::from(button > 0.0));
+            }
+            // With the least room, the number and hardly a button. With the
+            // most, back, forward, the number, -, the zoom, +, the width, a
+            // line, the search and the colors.
+            assert!(counts.is_sorted() && counts[0] <= 2, "{counts:?}");
+            assert_eq!(counts.last(), Some(&10));
+        }
     }
 
     /// In two columns, the outline marks what is read in the left one until it

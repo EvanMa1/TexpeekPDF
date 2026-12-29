@@ -2040,13 +2040,27 @@ impl Tab {
         }
         let left_end = left.min_rect().right();
 
+        // The page number comes before the buttons on the right: these are
+        // there as far as there is room beside it.
+        let of = count.map(|count| {
+            let of = format!("/ {count}");
+            ui.painter()
+                .layout_no_wrap(of, chrome::small(), chrome.text2)
+        });
+        let number = |of: &egui::Galley| PAGE_BOX.x + 6.0 + of.size().x;
+        let taken = left_end + of.as_ref().map_or(0.0, |of| number(of) + 16.0);
+        let fits = |right: &egui::Ui, width: f32| right.cursor().right() - width >= taken;
+
         let right = &mut ui.new_child(across(egui::Layout::right_to_left(egui::Align::Center)));
-        sh.colors_button(right, chrome);
+        if fits(right, 28.0) {
+            sh.colors_button(right, chrome);
+        }
         if count.is_some() {
-            if IconButton::new(chrome, Icon::Search, sh.words.find)
-                .on(self.find.open)
-                .show(right)
-                .clicked()
+            if fits(right, 28.0)
+                && IconButton::new(chrome, Icon::Search, sh.words.find)
+                    .on(self.find.open)
+                    .show(right)
+                    .clicked()
             {
                 if self.find.open {
                     self.close_find();
@@ -2054,14 +2068,18 @@ impl Tab {
                     self.open_find();
                 }
             }
-            chrome::divider(right, chrome);
             let zoom = self.current_zoom();
             let center = Some(self.viewport / 2.0);
             let fit = self.zoom_mode == ZoomMode::FitWidth;
-            if IconButton::new(chrome, Icon::Fit, sh.words.fit_width)
-                .on(fit)
-                .show(right)
-                .clicked()
+            let fit_button = fits(right, 9.0 + 4.0 + 28.0);
+            if fit_button {
+                chrome::divider(right, chrome);
+            }
+            if fit_button
+                && IconButton::new(chrome, Icon::Fit, sh.words.fit_width)
+                    .on(fit)
+                    .show(right)
+                    .clicked()
             {
                 let mode = if fit {
                     ZoomMode::Fixed(zoom)
@@ -2070,6 +2088,8 @@ impl Tab {
                 };
                 self.set_zoom(mode, Some(vec2(self.viewport.x / 2.0, 0.0)));
             }
+            let figure = figure && fits(right, 28.0 + 4.0 + 44.0 + 4.0 + 28.0);
+            let zoom_buttons = zoom_buttons && fits(right, 28.0 + 4.0 + 28.0);
             if zoom_buttons
                 && IconButton::new(chrome, Icon::Plus, sh.words.zoom_in)
                     .show(right)
@@ -2099,12 +2119,8 @@ impl Tab {
 
         // The page number, in the middle of the bar where there is room,
         // else in the middle of what room there is.
-        if let Some(count) = count {
-            let of = format!("/ {count}");
-            let of = ui
-                .painter()
-                .layout_no_wrap(of, chrome::small(), chrome.text2);
-            let width = PAGE_BOX.x + 6.0 + of.size().x;
+        if let Some(of) = of {
+            let width = number(&of);
             let (min, max) = (left_end + 8.0, right_start - 8.0 - width);
             let x = (bar.center().x - width / 2.0).min(max).max(min);
             let field = Rect::from_min_size(pos2(x, bar.center().y - PAGE_BOX.y / 2.0), PAGE_BOX);
