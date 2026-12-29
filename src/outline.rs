@@ -403,10 +403,12 @@ pub fn current(entries: &[Entry], page: usize, y: f32) -> Option<usize> {
         }
         // On a tie the later entry wins: it is the one further in. On a page
         // before this one it wins at any height: in two columns, the last
-        // section need not be the lowest.
+        // section need not be the lowest. On this page, of entries that say no
+        // more than the page, it is the first: nobody has got to the others yet.
         let better = match best {
             None => true,
-            Some((bp, by, _)) => t.page > bp || (t.page == bp && (t.page < page || ty >= by)),
+            Some((bp, _, _)) if t.page > bp || t.page == bp && t.page < page => true,
+            Some((bp, by, _)) => t.page == bp && t.y.is_some() && ty >= by,
         };
         if better {
             best = Some((t.page, ty, i));
@@ -719,6 +721,19 @@ mod tests {
         // subsection.
         let same = tree(&[(0, "A", Some((0, 10.0))), (1, "A.1", Some((0, 10.0)))]);
         assert_eq!(current(&same, 0, 20.0), Some(1));
+        // Three sections somewhere on a page: the first, until the next page.
+        let mut pages = tree(&[
+            (0, "A", Some((0, 0.0))),
+            (0, "B", Some((1, 0.0))),
+            (0, "C", Some((1, 0.0))),
+            (0, "D", Some((1, 0.0))),
+        ]);
+        for target in pages.iter_mut().filter_map(|e| e.target.as_mut()) {
+            target.y = None;
+        }
+        assert_eq!(current(&pages, 1, 0.0), Some(1));
+        assert_eq!(current(&pages, 1, 700.0), Some(1));
+        assert_eq!(current(&pages, 2, 0.0), Some(3));
         // Entries out of order still give the furthest one passed.
         let odd = tree(&[(0, "Late", Some((3, 0.0))), (0, "Early", Some((1, 0.0)))]);
         assert_eq!(current(&odd, 2, 0.0), Some(1));
