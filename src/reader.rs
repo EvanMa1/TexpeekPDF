@@ -456,6 +456,7 @@ mod tests {
     use egui::{Event, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 
     use super::*;
+    use crate::text::LinkTo;
 
     const SIZE: Vec2 = vec2(900.0, 600.0);
 
@@ -507,6 +508,8 @@ mod tests {
         rect: Option<Rect>,
         /// The pages it was drawn on, or not, in the last frame.
         painted: Vec<usize>,
+        /// It leaves clicks on links alone.
+        spares_links: bool,
         clicks: usize,
         is_dragged: bool,
         has_menu: bool,
@@ -530,7 +533,12 @@ mod tests {
                 let (page, at) = at.and_then(|at| pages.place(at))?;
                 (page == self.page && self.rect?.contains(at)).then_some(())
             };
+            let at = response
+                .interact_pointer_pos()
+                .and_then(|at| pages.place(at));
+            let on_link = at.is_some_and(|(page, at)| pages.has_link(page, at));
             let on = hits(response.interact_pointer_pos()).is_some();
+            let on = on && !(self.spares_links && on_link);
             let pressed = hits(response.ctx.input(|i| i.pointer.press_origin())).is_some();
             if response.drag_started() && pressed {
                 self.is_dragged = true;
@@ -1525,6 +1533,35 @@ mod tests {
         }
         assert_eq!(p.reader.sh.cache.bytes(), before);
         assert!(p.reader.pictures(id).is_empty());
+    }
+
+    /// Something of the program's can lie on links, and leave the clicks there
+    /// to them.
+    #[test]
+    fn links_can_go_before_the_program() {
+        let mut p = Program::with("links.pdf");
+        p.until(|p| p.tab().knows_page(0));
+        let links = p.reader.docs[0].take_links(0);
+        let mut inside = links.iter().filter(|l| matches!(l.to, LinkTo::Place(_)));
+        let link = inside.next().unwrap().rect;
+        p.reader.docs[0].give_links(0, links);
+        p.note = Some(Note {
+            rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 800.0))),
+            ..Default::default()
+        });
+        let link = p.reader.on_screen(p.shown.unwrap(), 0, link).unwrap();
+        let link = link.center();
+        p.click(link);
+        p.rest();
+        assert_eq!((p.note().clicks, p.place()), (1, Vec2::ZERO));
+        p.note.as_mut().unwrap().spares_links = true;
+        p.click(link - vec2(0.0, 40.0));
+        p.rest();
+        assert_eq!((p.note().clicks, p.place()), (2, Vec2::ZERO));
+        p.click(link);
+        p.rest();
+        assert_eq!(p.note().clicks, 2);
+        assert_ne!(p.place(), Vec2::ZERO);
     }
 
     /// The text between two places is as if it had been selected. A program

@@ -193,6 +193,7 @@ impl OnPage<'_> {
 /// Where the pages are on screen.
 pub struct OnPages<'a> {
     doc: &'a Doc,
+    links: &'a HashMap<usize, Vec<Link>>,
     lay: &'a Layout,
     /// Where the top left corner of the first one would be.
     origin: Pos2,
@@ -217,6 +218,14 @@ impl OnPages<'_> {
         let r = self.lay.pages.get(page)?;
         let zoom = self.lay.zoom;
         Some((page, pos2((at.x - r.x) / zoom, (at.y - r.y) / zoom)))
+    }
+
+    /// Whether there is a link at a place on a page, which a click follows if
+    /// the program leaves it to texpeek. The links of a page are known a little
+    /// after it comes into view.
+    pub fn has_link(&self, page: usize, at: Pos2) -> bool {
+        let links = self.links.get(&page);
+        links.is_some_and(|l| text::link_at(l, at).is_some())
     }
 
     /// A rectangle on a page, on screen.
@@ -252,7 +261,12 @@ impl Tab {
             return false;
         }
         let Some(doc) = &self.doc else { return false };
-        let pages = OnPages { doc, lay, origin };
+        let pages = OnPages {
+            doc,
+            links: &self.links,
+            lay,
+            origin,
+        };
         self.is_taken = overlay.pointer(&pages, response) || (has_menu && was_taken);
         if self.is_taken {
             if response.clicked() {
@@ -393,6 +407,7 @@ impl Tab {
     pub fn place_on_screen(&self, page: usize, r: Rect) -> Option<Rect> {
         let pages = OnPages {
             doc: self.doc.as_ref()?,
+            links: &self.links,
             lay: self.layout.as_ref()?,
             origin: self.view.min - self.scroll,
         };
