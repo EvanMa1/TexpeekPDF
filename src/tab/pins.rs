@@ -377,9 +377,10 @@ impl Tab {
         // The first frame only finds out how large the card is.
         let offset = (pin.frames < 2).then_some(pin.shown.offset);
         pin.frames = (pin.frames + 1).min(2);
+        let words = sh.words;
         let mut pane = pane(sh, &pin.shown, pin.look, ppp);
         let drawn = area.show(ctx, |ui| {
-            draw_card(ui, chrome, place, &mut pane, offset, true)
+            draw_card(ui, chrome, words, place, &mut pane, offset, true)
         });
         let drawn = drawn.inner;
         if offset.is_none() {

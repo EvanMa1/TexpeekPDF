@@ -60,6 +60,7 @@ use crate::synctex::Answer;
 pub use crate::tab::overlay::{OnPage, OnPages, Overlay, Selected, SelectedPart, Space};
 use crate::tab::{ErrorKind, Tab};
 use crate::wheel::Wheel;
+pub use crate::words::Words;
 
 /// One of the PDFs that are open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -110,6 +111,13 @@ impl Reader {
             focused: false,
             covered: false,
         }
+    }
+
+    /// What is said to the user on and around the pages, in another language.
+    /// Call it before the first file is opened. If egui has no font for it,
+    /// see [`Reader::load_font_for`].
+    pub fn set_words(&mut self, words: &'static Words) {
+        self.sh.words = words;
     }
 
     /// How much memory the pictures of the pages may take, in bytes, of all
@@ -548,6 +556,22 @@ mod tests {
             self.button(to, PointerButton::Primary, false);
         }
 
+        /// What is written in the window, but for what is on the pages.
+        fn texts(&self) -> Vec<String> {
+            fn add(shape: &egui::Shape, to: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => to.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, to)),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            for clipped in &self.shapes {
+                add(&clipped.shape, &mut texts);
+            }
+            texts
+        }
+
         fn note(&self) -> &Note {
             self.note.as_ref().unwrap()
         }
@@ -683,6 +707,174 @@ mod tests {
         p.shown = Some(id);
         p.until(|p| p.reader.error(id).is_some());
         assert_eq!(p.reader.pages(id), 0);
+    }
+
+    /// Every text marked, to tell it from one that is still in English.
+    const MARKED: Words = Words {
+        show_outline: "<show outline>",
+        back: "<back>",
+        forward: "<forward>",
+        find: "<find>",
+        fit_width: "<fit width>",
+        zoom_in: "<zoom in>",
+        zoom_out: "<zoom out>",
+        go_to_page: "<go to page>",
+        page_colors: "<page colors>",
+        find_what: "<find what>",
+        previous_match: "<previous>",
+        next_match: "<next>",
+        close_find: "<close find>",
+        no_matches: "<no matches>",
+        outline: "<outline>",
+        no_outline: "<no outline>",
+        outline_advice: "",
+        colors: "<colors>",
+        white: "<white>",
+        green: "<green>",
+        sepia: "<sepia>",
+        night: "<night>",
+        custom: "<custom>",
+        copy: "<copy>",
+        open_folder: "<open folder>",
+        page: |page| format!("<{page}>"),
+        pin: "<pin>",
+        close_card: "<close card>",
+        not_opened: |uri, program| format!("<{program} not {uri}>"),
+        loading: "<loading>",
+        could_not_open: |file| format!("<not {file}>"),
+        shown_when_ready: "<when ready>",
+        could_not_open_as: |what, why| format!("<not {what} as {why}>"),
+        the_folder: "<folder>",
+        could_not_reload: |file, why| format!("<not again {file} as{why}>"),
+        only_addresses: |uri, program| format!("<{program} only addresses, not {uri}>"),
+        empty_file: "<empty>",
+        password: "<password>",
+        no_pages: "<no pages>",
+        page_size: |page| format!("<size of {page}>"),
+        no_address: "<no address>",
+        no_folder: "<no folder>",
+        folder_gone: |folder| format!("<gone {folder}>"),
+        windows_error: |folder, code| format!("<{code} for {folder:?}>"),
+    };
+
+    /// Nothing around the pages is said in English to who reads something
+    /// else.
+    #[test]
+    fn it_is_said_in_another_language() {
+        let dir = std::env::temp_dir().join(format!("texpeek-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.pdf");
+        std::fs::write(&empty, "").unwrap();
+
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        p.reader.set_words(&MARKED);
+        p.ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut seen = std::collections::BTreeSet::new();
+        let mut listen = |p: &Program| {
+            for text in p.texts() {
+                let keys = ["Ctrl+C", "Ctrl+I", "R", "G", "B"];
+                let is_marked = text.starts_with('<') && text.ends_with('>');
+                let is_word = text.contains(char::is_alphabetic) && !keys.contains(&&*text);
+                assert!(is_marked || !is_word, "{text:?} is in English");
+                seen.insert(text);
+            }
+        };
+        let id = p.reader.open(&empty);
+        p.shown = Some(id);
+        p.until(|p| p.reader.error(id) == Some("<empty>"));
+        p.frame(Vec::new());
+        listen(&p);
+
+        // Every button, with nothing found and with the outline shown.
+        p.shown = Some(p.reader.open(&fixture("nolinks.pdf")));
+        p.until(|p| p.reader.pages(p.shown.unwrap()) > 0 && !p.tab().waits());
+        p.key(Modifiers::NONE, Key::F9);
+        p.key(Modifiers::COMMAND, Key::F);
+        listen(&p);
+        p.frame(vec![Event::Text("nowhere".into())]);
+        p.until(|p| p.tab().has_searched());
+        for y in [20.0, 65.0] {
+            for x in (200..900).step_by(9) {
+                p.frame(vec![Event::PointerMoved(pos2(x as f32, y))]);
+                p.frame(Vec::new());
+                let typed = |t: &String| t == "nowhere";
+                assert!(p.texts().iter().any(typed));
+                for shape in &mut p.shapes {
+                    if matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "nowhere")
+                    {
+                        shape.shape = egui::Shape::Noop;
+                    }
+                }
+                listen(&p);
+            }
+        }
+        p.key(Modifiers::NONE, Key::Escape);
+
+        // The menus.
+        let (from, to) = (
+            p.on_pages(vec2(150.0, 100.0)),
+            p.on_pages(vec2(400.0, 300.0)),
+        );
+        p.drag(from, to);
+        for pressed in [true, false] {
+            p.button(from, PointerButton::Secondary, pressed);
+        }
+        p.frame(Vec::new());
+        listen(&p);
+        p.key(Modifiers::NONE, Key::Escape);
+        p.click(pos2(SIZE.x - 20.0, 20.0));
+        p.frame(Vec::new());
+        listen(&p);
+        p.key(Modifiers::NONE, Key::Escape);
+
+        // The card of a link.
+        p.key(Modifiers::NONE, Key::F9);
+        p.shown = Some(p.reader.open(&fixture("refs.pdf")));
+        p.until(|p| p.reader.pages(p.shown.unwrap()) > 0 && !p.tab().waits());
+        p.until(|p| p.tab().link_to(0, "table.3").is_some());
+        let link = p.on_pages(p.tab().link_to(0, "table.3").unwrap());
+        p.frame(vec![Event::PointerMoved(link)]);
+        p.until(|p| p.tab().card_shown().is_some());
+        let card = p.tab().card_shown().unwrap();
+        for at in [card.center(), card.right_bottom() - vec2(14.0, 14.0)] {
+            p.frame(vec![Event::PointerMoved(at)]);
+            p.frame(Vec::new());
+            p.frame(Vec::new());
+            listen(&p);
+        }
+
+        let all = [
+            "<not empty.pdf>",
+            "<empty>",
+            "<when ready>",
+            "<show outline>",
+            "<find>",
+            "<fit width>",
+            "<zoom in>",
+            "<zoom out>",
+            "<go to page>",
+            "<page colors>",
+            "<find what>",
+            "<close find>",
+            "<no matches>",
+            "<outline>",
+            "<no outline>",
+            "<colors>",
+            "<white>",
+            "<green>",
+            "<sepia>",
+            "<night>",
+            "<custom>",
+            "<copy>",
+            "<open folder>",
+            "<pin>",
+        ];
+        let missing: Vec<&str> = all.into_iter().filter(|t| !seen.contains(*t)).collect();
+        assert!(missing.is_empty(), "{missing:?} of {seen:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Where a file was being read is known the next time.

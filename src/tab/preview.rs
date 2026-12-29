@@ -518,7 +518,7 @@ impl Tab {
         let offset = (p.frames < 2).then_some(card.frame.offset);
         p.frames = (p.frames + 1).min(2);
         let drawn = area.show(ctx, |ui| {
-            draw_card(ui, chrome, card.rect, &mut pane, offset, false)
+            draw_card(ui, chrome, sh.words, card.rect, &mut pane, offset, false)
         });
         let drawn = drawn.inner;
         #[cfg(test)]
@@ -556,6 +556,7 @@ pub(super) struct Drawn {
 pub(super) fn draw_card(
     ui: &mut egui::Ui,
     chrome: &Chrome,
+    words: &Words,
     rect: Rect,
     pane: &mut Pane,
     offset: Option<Vec2>,
@@ -583,7 +584,7 @@ pub(super) fn draw_card(
     painter.text(
         foot.left_center() + vec2(10.0, 0.0),
         egui::Align2::LEFT_CENTER,
-        format!("Page {}", pane.page + 1),
+        (words.page)(pane.page + 1),
         egui::FontId::proportional(11.0),
         chrome.text2,
     );
@@ -602,8 +603,8 @@ pub(super) fn draw_card(
         Vec2::splat(20.0),
     );
     let (icon, tip) = match is_pinned {
-        true => (Icon::Close, "Close"),
-        false => (Icon::Pin, "Pin: keep this card beside the text"),
+        true => (Icon::Close, words.close_card),
+        false => (Icon::Pin, words.pin),
     };
     let button = IconButton::new(chrome, icon, tip).tiny();
     let button = button.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(corner)));
@@ -731,8 +732,7 @@ fn show_address(sh: &mut Shared, chrome: &Chrome, uri: &str, link: Rect, view: R
     let shown = if platform::web_address(uri).is_some() {
         uri.to_owned()
     } else {
-        let program = &sh.program;
-        format!("{uri} ({program} does not open this kind of address)")
+        (sh.words.not_opened)(uri, &sh.program)
     };
     sh.cjk.ensure_for(ctx, &shown);
     let font = chrome::small();

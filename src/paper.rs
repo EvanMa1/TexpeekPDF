@@ -6,6 +6,8 @@
 //! a dark color of the user's own, draw light text on dark paper (see
 //! `render::darken`).
 
+use crate::words::Words;
+
 /// The paper of the Green preset: toned down from the common bright green.
 /// No green is known to protect the eyes; this one is simply less bright
 /// than white (68% of its luminance) and low in chroma, with black text
@@ -34,13 +36,13 @@ impl Paper {
     pub const PRESETS: [Paper; 4] = [Paper::White, Paper::Green, Paper::Sepia, Paper::Night];
 
     /// The name shown in the menu.
-    pub fn name(self) -> &'static str {
+    pub fn name(self, words: &Words) -> &'static str {
         match self {
-            Paper::White => "White",
-            Paper::Green => "Green",
-            Paper::Sepia => "Sepia",
-            Paper::Night => "Night",
-            Paper::Custom => "Custom",
+            Paper::White => words.white,
+            Paper::Green => words.green,
+            Paper::Sepia => words.sepia,
+            Paper::Night => words.night,
+            Paper::Custom => words.custom,
         }
     }
 

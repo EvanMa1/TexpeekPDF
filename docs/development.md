@@ -18,6 +18,7 @@
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
 | `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
+| `src/words.rs` | what is said on and around the pages, which another program can have in its own language |
 | `src/chrome.rs` | the look: light and dark colors, icons, small widgets |
 | `src/paper.rs` | page colors: the presets, the user's own, dark or light ink |
 | `src/text.rs` | text and links of a page: the letter and the word under the pointer, the selection, the text copied |
@@ -98,6 +99,8 @@ texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 
 - To have something of its own on the pages, such as notes, the program has an `Overlay`. It
   draws on each page in view, over its picture, and hears of the mouse before texpeek does.
+- With `Reader::set_words`, what is said to the user is in another language. What MuPDF and the
+  system say about an error is passed on as it is.
 - eframe and egui have to be of the version that texpeek has.
 - The program gives a name of its own to what it takes from `texpeek::state` and
   `texpeek::instance`. With the one of texpeek, they would share their settings, and one would

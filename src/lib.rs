@@ -38,6 +38,7 @@ mod tiles;
 mod top;
 mod watch;
 mod wheel;
+mod words;
 
 /// What texpeek is called where programs must not get into each other's way:
 /// the channel to the one that is running, and the folder of its settings.

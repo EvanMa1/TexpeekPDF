@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::words::Trouble;
+
 /// The full path of a file named on the command line. On Unix `..` after a
 /// symbolic link leads elsewhere than the text says, so the folder is
 /// resolved by the system if it exists. Windows takes `..` as text.
@@ -276,14 +278,14 @@ fn is_web_address(uri: &str) -> bool {
 /// to be called on the GUI thread: Windows returns once the browser has
 /// been started, which can take a while.
 #[cfg(windows)]
-pub fn open_in_browser(uri: &str) -> Result<(), String> {
+pub fn open_in_browser(uri: &str) -> Result<(), Trouble> {
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     if !is_web_address(uri) {
-        return Err("not a web address".into());
+        return Err(Trouble::NoAddress);
     }
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
     let (verb, target) = (wide("open"), wide(uri));
@@ -309,24 +311,21 @@ pub fn open_in_browser(uri: &str) -> Result<(), String> {
     if result as isize > 32 {
         Ok(())
     } else {
-        Err(format!(
-            "Windows could not open it (error {})",
-            result as isize
-        ))
+        Err(Trouble::Windows(None, result as isize))
     }
 }
 
 #[cfg(not(windows))]
-pub fn open_in_browser(uri: &str) -> Result<(), String> {
+pub fn open_in_browser(uri: &str) -> Result<(), Trouble> {
     if !is_web_address(uri) {
-        return Err("not a web address".into());
+        return Err(Trouble::NoAddress);
     }
     start_opener(&[uri.as_ref()])
 }
 
 /// The program that opens things the way the desktop does.
 #[cfg(not(windows))]
-fn start_opener(args: &[&std::ffi::OsStr]) -> Result<(), String> {
+fn start_opener(args: &[&std::ffi::OsStr]) -> Result<(), Trouble> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -344,7 +343,7 @@ fn start_opener(args: &[&std::ffi::OsStr]) -> Result<(), String> {
                 let _ = child.wait();
             });
         })
-        .map_err(|e| format!("{opener}: {e}"))
+        .map_err(|e| Trouble::Other(format!("{opener}: {e}")))
 }
 
 /// Shows `file` in the system's file manager: its folder, with the file
@@ -354,7 +353,7 @@ fn start_opener(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 /// May take a while, on a network drive that does not answer: not to be
 /// called on the GUI thread.
 #[cfg(windows)]
-pub fn show_in_folder(file: &Path) -> Result<(), String> {
+pub fn show_in_folder(file: &Path) -> Result<(), Trouble> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -391,10 +390,7 @@ pub fn show_in_folder(file: &Path) -> Result<(), String> {
                 SW_SHOWNORMAL,
             ) as isize;
             if code <= 32 {
-                result = Err(format!(
-                    "Windows could not open {} (error {code})",
-                    folder.display()
-                ));
+                result = Err(Trouble::Windows(Some(folder.to_owned()), code));
             }
         }
         if com >= 0 {
@@ -405,7 +401,7 @@ pub fn show_in_folder(file: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn show_in_folder(file: &Path) -> Result<(), String> {
+pub fn show_in_folder(file: &Path) -> Result<(), Trouble> {
     let folder = folder_of(file)?;
     if cfg!(target_os = "macos") && file.exists() {
         start_opener(&["-R".as_ref(), file.as_os_str()])
@@ -416,15 +412,15 @@ pub fn show_in_folder(file: &Path) -> Result<(), String> {
 
 /// The folder a file is in, if it is there. Only a folder is ever opened,
 /// not a program that has taken its place.
-fn folder_of(file: &Path) -> Result<&Path, String> {
+fn folder_of(file: &Path) -> Result<&Path, Trouble> {
     let folder = file
         .parent()
         .filter(|f| !f.as_os_str().is_empty())
-        .ok_or("the file is in no folder")?;
+        .ok_or(Trouble::NoFolder)?;
     if folder.is_dir() {
         Ok(folder)
     } else {
-        Err(format!("the folder {} was not found", folder.display()))
+        Err(Trouble::FolderGone(folder.to_owned()))
     }
 }
 

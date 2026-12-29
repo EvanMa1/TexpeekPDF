@@ -35,6 +35,7 @@ use crate::synctex::PageTransform;
 use crate::text::{self, Glyph, Line, Link, LinkTo, PageContent};
 use crate::tiles::{self, TileKey};
 use crate::watch::{self, Command, Loaded, Purpose, Stamp};
+use crate::words::Trouble;
 
 /// How many page display lists to keep. A display list records a page's
 /// drawing commands so that re-rendering it at another zoom or for another
@@ -268,17 +269,17 @@ impl Renderer {
     /// letting MuPDF open it) means we never hold the file open, so LaTeX can
     /// always overwrite it. That matters on Windows, where an open file can't
     /// be replaced.
-    pub fn open_bytes(bytes: &[u8]) -> Result<Renderer, String> {
+    pub fn open_bytes(bytes: &[u8]) -> Result<Renderer, Trouble> {
         if bytes.is_empty() {
-            return Err("the file is empty".into());
+            return Err(Trouble::EmptyFile);
         }
         let doc = Document::from_bytes(bytes, "application/pdf").map_err(|e| e.to_string())?;
         if doc.needs_password().map_err(|e| e.to_string())? {
-            return Err("the PDF is password protected".into());
+            return Err(Trouble::Password);
         }
         let count = doc.page_count().map_err(|e| e.to_string())?;
         if count <= 0 {
-            return Err("the PDF has no pages".into());
+            return Err(Trouble::NoPages);
         }
         let mut bounds = Vec::with_capacity(count as usize);
         let mut sync = Vec::with_capacity(count as usize);
@@ -292,7 +293,7 @@ impl Renderer {
             let w = b.x1 - b.x0;
             let h = b.y1 - b.y0;
             if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-                return Err(format!("page {} has an invalid size", i + 1));
+                return Err(Trouble::PageSize(i as usize));
             }
             let (transform, corner) = sync_transform(page, b);
             sync.push(transform);
@@ -310,7 +311,7 @@ impl Renderer {
     }
 
     #[cfg(test)]
-    pub fn open_file(path: &std::path::Path) -> Result<Renderer, String> {
+    pub fn open_file(path: &std::path::Path) -> Result<Renderer, Trouble> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         Renderer::open_bytes(&bytes)
     }
@@ -768,7 +769,7 @@ pub enum Reply {
     },
     OpenFailed {
         doc: u64,
-        error: String,
+        error: Trouble,
     },
     /// Document `old` was loaded again from its file, as document `doc`.
     Reloaded {
@@ -779,7 +780,7 @@ pub enum Reply {
     /// A reload the GUI asked for failed; document `doc` stays.
     ReloadFailed {
         doc: u64,
-        error: String,
+        error: Trouble,
     },
     Tile {
         key: TileKey,
@@ -1262,7 +1263,7 @@ fn handle_loaded(st: &mut WorkerState, loaded: Loaded, tx: &Sender<Reply>) {
         result,
     } = loaded;
     let tried = result.as_ref().ok().and_then(|(_, stamp)| *stamp);
-    let opened = result.and_then(|(bytes, stamp)| {
+    let opened = result.map_err(Trouble::Other).and_then(|(bytes, stamp)| {
         let renderer = Renderer::open_bytes(&bytes)?;
         Ok((renderer, bytes, stamp))
     });

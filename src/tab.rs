@@ -29,6 +29,7 @@ use crate::state;
 use crate::synctex::{self, PageTransform, Query};
 use crate::text::{self, Link, LinkTo, PageContent, Selection};
 use crate::tiles::{self, PxRect, TileKey};
+use crate::words::{Trouble, Words};
 
 pub mod overlay;
 mod pins;
@@ -602,7 +603,7 @@ impl Tab {
         overlay: Option<&mut dyn Overlay>,
     ) {
         let ctx = &sh.ctx.clone();
-        egui::Panel::top("toolbar")
+        egui::Panel::top(("texpeek", "toolbar"))
             .exact_size(TOOLBAR)
             .frame(
                 egui::Frame::NONE
@@ -612,7 +613,7 @@ impl Tab {
             .show(ui, |ui| self.toolbar(sh, ui, chrome));
         if let Some(error) = self.error.take() {
             let (fill, line, _) = chrome.error();
-            egui::Panel::top("error")
+            egui::Panel::top(("texpeek", "error"))
                 .exact_size(ERROR_BAR)
                 .show_separator_line(false)
                 .frame(
@@ -629,7 +630,7 @@ impl Tab {
             self.error = Some(error);
         }
         if sh.settings.outline && self.doc.is_some() {
-            let shown = egui::Panel::left("outline")
+            let shown = egui::Panel::left(("texpeek", "outline"))
                 .resizable(true)
                 .default_size(sh.settings.outline_width)
                 .size_range(120.0..=800.0)
@@ -638,7 +639,7 @@ impl Tab {
                         .fill(chrome.side)
                         .inner_margin(egui::Margin::symmetric(6, 0)),
                 )
-                .show(ui, |ui| self.outline_panel(ui, chrome));
+                .show(ui, |ui| self.outline_panel(ui, chrome, sh.words));
             // Only a width the user dragged the panel to is remembered, not
             // one it has for another reason, as in a window too narrow.
             let width = shown.response.rect.width();
@@ -1292,6 +1293,7 @@ impl Tab {
                     } else {
                         self.pending_forward = None;
                         self.error.take_if(|e| e.kind == ErrorKind::Sync);
+                        let error = error.say(sh.words);
                         sh.cjk.ensure_for(ctx, &error);
                         self.failed = Some(error);
                     }
@@ -1360,11 +1362,12 @@ impl Tab {
     }
 
     /// That the file changed and could not be read again.
-    fn reload_failed(&mut self, sh: &mut Shared, error: &str) {
+    fn reload_failed(&mut self, sh: &mut Shared, error: &Trouble) {
         let Some(path) = &self.path else { return };
+        let (error, could_not_reload) = (error.say(sh.words), sh.words.could_not_reload);
         self.error = Some(OpenError {
-            summary: format!("Could not reload {}: {error}", display_name(path)),
-            detail: format!("Could not reload {}:\n{error}", path.display()),
+            summary: could_not_reload(&display_name(path), &format!(" {error}")),
+            detail: could_not_reload(&path.display().to_string(), &format!("\n{error}")),
             kind: ErrorKind::Reload,
             until: None,
         });
@@ -1593,10 +1596,7 @@ impl Tab {
                         sh.open_outside(pdf, uri.clone(), open);
                     }
                 } else {
-                    let program = &sh.program;
-                    let e = format!(
-                        "Could not open {uri}: {program} only opens web and mail addresses"
-                    );
+                    let e = (sh.words.only_addresses)(uri, &sh.program);
                     self.report(sh, ErrorKind::Outside, e, None);
                 }
             }
@@ -1790,7 +1790,7 @@ impl Tab {
         }
     }
 
-    fn outline_panel(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
+    fn outline_panel(&mut self, ui: &mut egui::Ui, chrome: &Chrome, words: &Words) {
         // A panel is as wide as what is in it: without this, the few words
         // shown for a document without an outline would narrow it.
         ui.take_available_width();
@@ -1811,7 +1811,7 @@ impl Tab {
         });
         let clicked = ui
             .push_id(self.id, |ui| {
-                self.sidebar.show(ui, chrome, &doc.outline, current)
+                self.sidebar.show(ui, chrome, words, &doc.outline, current)
             })
             .inner;
         if let Some((i, target)) = clicked {
@@ -1941,7 +1941,7 @@ impl Tab {
             ui.interact(bar, egui::Id::unique("toolbar-menu"), Sense::CLICK)
                 .context_menu(|ui| {
                     ui.set_width(MENU_WIDTH);
-                    folder = folder_item(ui, chrome);
+                    folder = folder_item(ui, chrome, sh.words);
                 });
             if folder {
                 sh.show_in_folder(path);
@@ -1958,7 +1958,7 @@ impl Tab {
 
         let left = &mut ui.new_child(across(egui::Layout::left_to_right(egui::Align::Center)));
         if count.is_some()
-            && IconButton::new(chrome, Icon::Sidebar, "Show the outline (F9)")
+            && IconButton::new(chrome, Icon::Sidebar, sh.words.show_outline)
                 .on(sh.settings.outline)
                 .show(left)
                 .clicked()
@@ -1975,7 +1975,7 @@ impl Tab {
         if count.is_some() && history {
             chrome::divider(left, chrome);
             let can = !self.history.back.is_empty();
-            if IconButton::new(chrome, Icon::Back, "Back (Alt+Left)")
+            if IconButton::new(chrome, Icon::Back, sh.words.back)
                 .enabled(can)
                 .show(left)
                 .clicked()
@@ -1983,7 +1983,7 @@ impl Tab {
                 self.go_back(true);
             }
             let can = !self.history.forward.is_empty();
-            if IconButton::new(chrome, Icon::Forward, "Forward (Alt+Right)")
+            if IconButton::new(chrome, Icon::Forward, sh.words.forward)
                 .enabled(can)
                 .show(left)
                 .clicked()
@@ -1999,7 +1999,7 @@ impl Tab {
         let right = &mut ui.new_child(across(egui::Layout::right_to_left(egui::Align::Center)));
         sh.colors_button(right, chrome);
         if count.is_some() {
-            if IconButton::new(chrome, Icon::Search, "Find in the document (Ctrl+F)")
+            if IconButton::new(chrome, Icon::Search, sh.words.find)
                 .on(self.find.open)
                 .show(right)
                 .clicked()
@@ -2014,8 +2014,7 @@ impl Tab {
             let zoom = self.current_zoom();
             let center = Some(self.viewport / 2.0);
             let fit = self.zoom_mode == ZoomMode::FitWidth;
-            let tip = "Fit the page width to the window (Ctrl+0)";
-            if IconButton::new(chrome, Icon::Fit, tip)
+            if IconButton::new(chrome, Icon::Fit, sh.words.fit_width)
                 .on(fit)
                 .show(right)
                 .clicked()
@@ -2028,7 +2027,7 @@ impl Tab {
                 self.set_zoom(mode, Some(vec2(self.viewport.x / 2.0, 0.0)));
             }
             if zoom_buttons
-                && IconButton::new(chrome, Icon::Plus, "Zoom in (Ctrl++)")
+                && IconButton::new(chrome, Icon::Plus, sh.words.zoom_in)
                     .show(right)
                     .clicked()
             {
@@ -2045,7 +2044,7 @@ impl Tab {
                 );
             }
             if zoom_buttons
-                && IconButton::new(chrome, Icon::Minus, "Zoom out (Ctrl+-)")
+                && IconButton::new(chrome, Icon::Minus, sh.words.zoom_out)
                     .show(right)
                     .clicked()
             {
@@ -2067,12 +2066,12 @@ impl Tab {
             let field = Rect::from_min_size(pos2(x, bar.center().y - PAGE_BOX.y / 2.0), PAGE_BOX);
             let at = pos2(field.right() + 6.0, bar.center().y - of.size().y / 2.0);
             ui.painter().galley(at, of, chrome.text2);
-            self.page_box(ui, chrome, field);
+            self.page_box(ui, chrome, sh.words, field);
         }
     }
 
     /// The box that shows the page being read and takes one to go to.
-    fn page_box(&mut self, ui: &mut egui::Ui, chrome: &Chrome, field: Rect) {
+    fn page_box(&mut self, ui: &mut egui::Ui, chrome: &Chrome, words: &Words, field: Rect) {
         ui.painter().rect_filled(field, 6.0, chrome.field);
         let resp = ui.put(
             field,
@@ -2092,7 +2091,7 @@ impl Tab {
                 egui::StrokeKind::Inside,
             );
         }
-        let resp = resp.on_hover_text("Go to page (Ctrl+G)");
+        let resp = resp.on_hover_text(words.go_to_page);
         if resp.gained_focus() {
             // Select the old number so typing replaces it.
             let id = page_box_id();
@@ -2173,7 +2172,7 @@ impl Tab {
                         let count = if self.find.text.is_empty() {
                             String::new()
                         } else {
-                            find::count_text(&self.find.found, searching)
+                            find::count_text(&self.find.found, searching, sh.words)
                         };
                         let count =
                             ui.painter()
@@ -2185,7 +2184,7 @@ impl Tab {
                                 .id(id)
                                 .frame(egui::Frame::NONE)
                                 .margin(egui::Margin::ZERO)
-                                .hint_text("Find in the document")
+                                .hint_text(sh.words.find_what)
                                 .desired_width((ui.available_width() - after).max(40.0)),
                         );
                         if std::mem::take(&mut self.find.focus) {
@@ -2231,21 +2230,21 @@ impl Tab {
                         chrome::divider(ui, chrome);
                         let some = self.find.found.total() > 0;
                         let button = |icon, tip| IconButton::new(chrome, icon, tip).small(pop);
-                        if button(Icon::Up, "Previous match (Shift+Enter)")
+                        if button(Icon::Up, sh.words.previous_match)
                             .enabled(some)
                             .show(ui)
                             .clicked()
                         {
                             step = Some(false);
                         }
-                        if button(Icon::Down, "Next match (Enter)")
+                        if button(Icon::Down, sh.words.next_match)
                             .enabled(some)
                             .show(ui)
                             .clicked()
                         {
                             step = Some(true);
                         }
-                        if button(Icon::Close, "Close (Esc)").show(ui).clicked() {
+                        if button(Icon::Close, sh.words.close_find).show(ui).clicked() {
                             close = true;
                         }
                     });
@@ -2311,23 +2310,26 @@ impl Tab {
     }
 
     /// The view of a file that could not be opened.
-    fn failed_view(&self, ui: &mut egui::Ui, chrome: &Chrome, path: &Path, why: &str) {
+    fn failed_view(
+        &self,
+        ui: &mut egui::Ui,
+        chrome: &Chrome,
+        words: &Words,
+        path: &Path,
+        why: &str,
+    ) {
         let view = ui.max_rect();
         let width = (view.width() - 48.0).clamp(100.0, 460.0);
         let name = display_name(path);
         let body = egui::TextStyle::Body.resolve(ui.style());
         let lines = [
             (
-                format!("Could not open {name}"),
+                (words.could_not_open)(&name),
                 egui::TextStyle::Heading.resolve(ui.style()),
                 chrome.text,
             ),
             (why.to_owned(), body.clone(), chrome.text2),
-            (
-                "It is shown here as soon as it can be opened.".to_owned(),
-                body,
-                chrome.text2,
-            ),
+            (words.shown_when_ready.to_owned(), body, chrome.text2),
         ];
         let lines = lines.map(|(text, font, color)| {
             let mut job = egui::text::LayoutJob::simple(text, font, color, width);
@@ -2347,7 +2349,7 @@ impl Tab {
         }
         let hint = ui.allocate_rect(view, Sense::hover());
         hint.widget_info(|| {
-            let text = format!("Could not open {name}: {why}");
+            let text = (words.could_not_open_as)(&name, why);
             egui::WidgetInfo::labeled(egui::Role::Label, true, text)
         });
     }
@@ -2355,7 +2357,7 @@ impl Tab {
     /// The window with no document: where to drop one, and a button.
     fn empty_view(&mut self, sh: &mut Shared, ui: &mut egui::Ui, chrome: &Chrome) {
         if let (Some(why), Some(path)) = (&self.failed, &self.path) {
-            self.failed_view(ui, chrome, path, why);
+            self.failed_view(ui, chrome, sh.words, path, why);
             return;
         }
         let view = ui.max_rect();
@@ -2369,7 +2371,7 @@ impl Tab {
             ui.painter().text(
                 view.center(),
                 egui::Align2::CENTER_CENTER,
-                "Loading…",
+                sh.words.loading,
                 egui::TextStyle::Body.resolve(ui.style()),
                 chrome.text2,
             );
@@ -2978,9 +2980,9 @@ impl Tab {
         response.context_menu(|ui| {
             ui.set_width(MENU_WIDTH);
             if has_selection {
-                copy = menu_item(ui, chrome, "Copy", "Ctrl+C");
+                copy = menu_item(ui, chrome, sh.words.copy, "Ctrl+C");
             }
-            folder = folder_item(ui, chrome);
+            folder = folder_item(ui, chrome, sh.words);
         });
         if folder && let Some(path) = &self.path {
             sh.show_in_folder(path);
@@ -3143,8 +3145,8 @@ fn note_wait(since_last: Duration, rested: Duration) -> Option<Duration> {
 }
 
 /// The row that shows the document's file in the file manager.
-fn folder_item(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
-    menu_item(ui, chrome, "Open containing folder", "")
+fn folder_item(ui: &mut egui::Ui, chrome: &Chrome, words: &Words) -> bool {
+    menu_item(ui, chrome, words.open_folder, "")
 }
 
 /// The size of the box that takes a page number.

@@ -38,6 +38,7 @@ use crate::synctex::{Answer, Query, Searcher};
 use crate::tab::{ErrorKind, ForwardAsked, Tab};
 use crate::top::{self, Dialog, Done, Row};
 use crate::wheel::Wheel;
+use crate::words::{Trouble, Words};
 
 /// Files opened one after the other within this time are opened together:
 /// Explorer starts a texpeek for each of the files chosen in it.
@@ -76,6 +77,8 @@ pub enum Action {
 pub struct Shared {
     /// The program it is, for what is said to the user.
     pub program: String,
+    /// What is said to the user on and around the pages.
+    pub words: &'static Words,
     pub ctx: egui::Context,
     /// The window whose tabs are being dealt with. It is not always the one
     /// that is being drawn: what comes from outside is for any of them.
@@ -254,6 +257,7 @@ impl Shared {
         let repaint = ctx.clone();
         let sh = Shared {
             program: program.to_owned(),
+            words: &Words::ENGLISH,
             ctx: ctx.clone(),
             window: ViewportId::ROOT,
             asleep: Asleep::default(),
@@ -295,10 +299,10 @@ impl Shared {
         &self,
         pdf: &Path,
         what: String,
-        open: impl FnOnce() -> Result<(), String> + Send + 'static,
+        open: impl FnOnce() -> Result<(), Trouble> + Send + 'static,
     ) {
         let (tx, repaint, pdf) = (self.outcome_tx.clone(), self.ctx.clone(), pdf.to_owned());
-        let window = self.window;
+        let (window, words) = (self.window, self.words);
         // If the thread does not start, nothing opens.
         let _ = std::thread::Builder::new()
             .name("texpeek-open".into())
@@ -307,7 +311,7 @@ impl Shared {
                     window,
                     pdf,
                     kind: ErrorKind::Outside,
-                    result: open().map_err(|e| format!("Could not open {what}: {e}")),
+                    result: open().map_err(|e| (words.could_not_open_as)(&what, &e.say(words))),
                 };
                 if tx.send(outcome).is_ok() {
                     // The first window hears of it, and passes it on.
@@ -319,7 +323,7 @@ impl Shared {
     /// Shows the file `pdf` in the system's file manager.
     pub fn show_in_folder(&self, pdf: &Path) {
         let path = pdf.to_owned();
-        self.open_outside(pdf, "the folder".into(), move || {
+        self.open_outside(pdf, self.words.the_folder.into(), move || {
             platform::show_in_folder(&path)
         });
     }
@@ -391,7 +395,8 @@ impl Shared {
             ui.painter().rect_filled(rect, 6.0, fill);
         }
         chrome::swatch(ui.painter(), rect.center(), 14.0, self.look(), chrome.text2);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Page colors"));
+        let tip = self.words.page_colors;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         egui::Popup::menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::BOTTOM_END)
@@ -406,7 +411,7 @@ impl Shared {
                     .show(ui, |ui| self.colors_menu(ui, chrome));
             });
         if !open {
-            response.on_hover_text("Page colors");
+            response.on_hover_text(tip);
         }
     }
 
@@ -416,7 +421,7 @@ impl Shared {
         ui.set_width(202.0);
         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-        let caption = chrome::caption(ui, "PAGE COLORS", chrome.text2);
+        let caption = chrome::caption(ui, self.words.colors, chrome.text2);
         let at = pos2(head.left() + 8.0, head.center().y - caption.size().y / 2.0);
         ui.painter().galley(at, caption, chrome.text2);
 
@@ -440,7 +445,7 @@ impl Shared {
                 painter.text(
                     pos2(rect.left() + 34.0, y),
                     egui::Align2::LEFT_CENTER,
-                    paper.name(),
+                    paper.name(self.words),
                     body.clone(),
                     chrome.text,
                 );

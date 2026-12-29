@@ -10,6 +10,7 @@ use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::{DestinationKind, Document, Error, Matrix, Rect};
 
 use crate::chrome::{self, Chrome, Icon};
+use crate::words::Words;
 
 /// Entries beyond these are left out: a broken PDF can have any number.
 const MAX_ENTRIES: usize = 20_000;
@@ -507,20 +508,23 @@ impl Sidebar {
         &mut self,
         ui: &mut egui::Ui,
         chrome: &Chrome,
+        words: &Words,
         entries: &[Entry],
         current: Option<usize>,
     ) -> Option<(usize, Target)> {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), CAPTION), Sense::hover());
-        let caption = chrome::caption(ui, "OUTLINE", chrome.text2);
+        let caption = chrome::caption(ui, words.outline, chrome.text2);
         let at = pos2(head.left() + 8.0, head.center().y - caption.size().y / 2.0);
         ui.painter().galley(at, caption, chrome.text2);
         if entries.is_empty() {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(8, 0))
                 .show(ui, |ui| {
-                    ui.weak("This PDF has no outline.");
-                    ui.add_space(4.0);
-                    ui.weak("LaTeX adds one with \\usepackage{hyperref}.");
+                    ui.weak(words.no_outline);
+                    if !words.outline_advice.is_empty() {
+                        ui.add_space(4.0);
+                        ui.weak(words.outline_advice);
+                    }
                 });
             return None;
         }
@@ -1156,7 +1160,9 @@ mod tests {
             let mut got = (0.0, None);
             let mut out = self.ctx.clone().run_ui(input, |ui| {
                 let chrome = Chrome::of(false);
-                let clicked = self.sidebar.show(ui, chrome, &self.entries, Some(current));
+                let clicked =
+                    self.sidebar
+                        .show(ui, chrome, &Words::ENGLISH, &self.entries, Some(current));
                 let id = ui.make_persistent_id("outline-view");
                 let view: Option<(f32, f32)> = ui.data(|d| d.get_temp(id));
                 got = (view.unwrap().0, clicked.map(|(i, _)| i));

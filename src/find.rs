@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use egui::{Pos2, Rect};
 
+use crate::words::Words;
+
 /// One match: the page it is on (0-based) and its number among the page's
 /// matches.
 pub type Match = (usize, usize);
@@ -175,7 +177,7 @@ impl Found {
 }
 
 /// The text shown beside the search box: which match of how many.
-pub fn count_text(found: &Found, searching: bool) -> String {
+pub fn count_text(found: &Found, searching: bool, words: &Words) -> String {
     let total = found.total();
     let more = if total >= crate::render::MAX_HITS {
         "+"
@@ -184,7 +186,7 @@ pub fn count_text(found: &Found, searching: bool) -> String {
     };
     match (found.number(), total) {
         (_, 0) if searching => String::new(),
-        (_, 0) => "No matches".into(),
+        (_, 0) => words.no_matches.into(),
         (Some(n), _) => format!("{n} / {total}{more}"),
         (None, _) => format!("{total}{more}"),
     }
@@ -314,11 +316,14 @@ mod tests {
     #[test]
     fn the_count_says_what_was_found() {
         let mut f = found();
-        assert_eq!(count_text(&f, true), "5");
+        assert_eq!(count_text(&f, true, &Words::ENGLISH), "5");
         f.choose_from(3, 0.0, false);
-        assert_eq!(count_text(&f, false), "3 / 5");
-        assert_eq!(count_text(&Found::default(), true), "");
-        assert_eq!(count_text(&Found::default(), false), "No matches");
+        assert_eq!(count_text(&f, false, &Words::ENGLISH), "3 / 5");
+        assert_eq!(count_text(&Found::default(), true, &Words::ENGLISH), "");
+        assert_eq!(
+            count_text(&Found::default(), false, &Words::ENGLISH),
+            "No matches"
+        );
         // Reported again for a page: counted once.
         f.add(3, vec![hit(1.0)]);
         assert_eq!(f.total(), 4);
