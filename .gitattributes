@@ -4,3 +4,4 @@
 installer/*.txt text eol=crlf
 *.pdf binary
 *.gz binary
+*.ttf binary

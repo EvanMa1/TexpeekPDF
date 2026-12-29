@@ -9,18 +9,20 @@
 use std::path::PathBuf;
 
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{FontData, FontFamily};
+use egui::{FontData, FontFamily, FontId};
 
 /// Whether `s` contains characters the default egui fonts likely lack.
 pub fn needs_cjk(s: &str) -> bool {
-    s.chars().any(|c| {
-        let c = c as u32;
-        (0x2E80..=0x9FFF).contains(&c) // CJK radicals .. unified ideographs, kana
-            || (0xAC00..=0xD7AF).contains(&c) // Hangul syllables
-            || (0xF900..=0xFAFF).contains(&c) // CJK compatibility ideographs
-            || (0xFF00..=0xFFEF).contains(&c) // full-width forms
-            || (0x20000..=0x3FFFF).contains(&c) // CJK extensions
-    })
+    s.chars().any(is_cjk)
+}
+
+fn is_cjk(c: char) -> bool {
+    let c = c as u32;
+    (0x2E80..=0x9FFF).contains(&c) // CJK radicals .. unified ideographs, kana
+        || (0xAC00..=0xD7AF).contains(&c) // Hangul syllables
+        || (0xF900..=0xFAFF).contains(&c) // CJK compatibility ideographs
+        || (0xFF00..=0xFFEF).contains(&c) // full-width forms
+        || (0x20000..=0x3FFFF).contains(&c) // CJK extensions
 }
 
 fn candidates() -> Vec<PathBuf> {
@@ -127,13 +129,22 @@ pub struct CjkFallback {
 
 impl CjkFallback {
     pub fn ensure_for(&mut self, ctx: &egui::Context, text: &str) {
-        if !self.tried && needs_cjk(text) {
+        // A program that shows PDFs with texpeek may have brought such a font.
+        if !self.tried && needs_cjk(text) && !has_cjk(ctx, text) {
             self.tried = true;
             if !install_cjk_fallback(ctx) {
                 eprintln!("texpeek: no CJK font found; some file names may not display");
             }
         }
     }
+}
+
+/// Whether the fonts that are there have what is Chinese, Japanese or Korean in
+/// `text`.
+fn has_cjk(ctx: &egui::Context, text: &str) -> bool {
+    let font = FontId::proportional(13.0);
+    let mut cjk = text.chars().filter(|c| is_cjk(*c));
+    ctx.fonts_mut(|fonts| cjk.all(|c| fonts.has_glyph(&font, c)))
 }
 
 #[cfg(test)]
@@ -148,5 +159,25 @@ mod tests {
         assert!(needs_cjk("レポート.pdf"));
         assert!(needs_cjk("보고서.pdf"));
         assert!(needs_cjk("full\u{FF08}width\u{FF09}"));
+    }
+
+    #[test]
+    fn a_font_that_is_there_is_enough() {
+        // It has two letters, 论 and 文.
+        let squares = include_bytes!("../tests/fixtures/two-squares.ttf");
+        let ctx = egui::Context::default();
+        ctx.add_font(FontInsert::new(
+            "squares",
+            FontData::from_static(squares),
+            vec![InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Lowest,
+            }],
+        ));
+        let mut cjk = CjkFallback::default();
+        cjk.ensure_for(&ctx, "a \u{E000} 论文.pdf");
+        assert!(!cjk.tried);
+        cjk.ensure_for(&ctx, "论文集.pdf");
+        assert!(cjk.tried);
     }
 }

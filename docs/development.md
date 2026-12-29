@@ -171,4 +171,5 @@ lualatex -synctex=1 -interaction=nonstopmode -jobname=lua pages.tex
 ```
 
 The files in `tests/fixtures/codepage/` were made on an English Windows, where TeX writes
-Chinese file names as `???.tex`; they have no source here.
+Chinese file names as `???.tex`; they have no source here. `two-squares.ttf` is a font of our own
+with the letters 论 and 文, both of them squares.
