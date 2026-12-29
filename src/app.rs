@@ -153,6 +153,18 @@ struct Drag {
     elsewhere: u8,
 }
 
+/// Where a window is held that is moved by its only tab: over the strip of
+/// another one, where the tab can go.
+#[derive(Clone, Copy, Debug)]
+struct Over {
+    /// None if that is gone.
+    window: Option<ViewportId>,
+    /// Where in its content the pointer is.
+    x: f32,
+    /// The button was let go of there.
+    let_go: bool,
+}
+
 /// Where the system does not say whether the button is held: as long as it
 /// is, only the window it was pressed in hears of the pointer. But another
 /// one may look for it when it comes up and when it gets the keyboard.
@@ -208,8 +220,10 @@ struct Window {
     /// What is left of a turn of the wheel was meant for the tab before, or
     /// for the card of a link.
     wheel_was_before: bool,
-    /// How wide the strip was in the last frame.
+    /// How wide the strip was in the last frame, and where the first tab
+    /// began in it.
     strip_width: f32,
+    strip_left: f32,
     /// The number of the tab to show once it has something to show. Until
     /// then the one before stays, or the window would be empty for a moment.
     show_when_ready: Option<u64>,
@@ -487,6 +501,7 @@ impl Window {
             kept_width: None,
             wheel_was_before: false,
             strip_width: 0.0,
+            strip_left: 0.0,
             show_when_ready: None,
             raise: false,
             title_shown: name.to_owned(),
@@ -525,11 +540,17 @@ impl Window {
     fn set_up(&mut self, ctx: &egui::Context, handle: Option<platform::Handle>) {
         self.handle = handle;
         let Some(handle) = handle else { return };
-        let ctx = ctx.clone();
-        // Nothing runs for a window that is minimized, but for the first
-        // one, which looks after the others too.
-        let minimized = move || ctx.request_repaint_of(ViewportId::ROOT);
-        self.own_title = crate::frame::install(handle, self.asleep.clone(), minimized);
+        let wake = |id| {
+            let ctx = ctx.clone();
+            Box::new(move || ctx.request_repaint_of(id))
+        };
+        let wakes = crate::frame::Wakes {
+            // Nothing runs for a window that is minimized, but for the first
+            // one, which looks after the others too.
+            minimized: wake(ViewportId::ROOT),
+            redraw: wake(self.id),
+        };
+        self.own_title = crate::frame::install(handle, self.asleep.clone(), wakes);
         platform::follow_pointer(handle);
     }
 
@@ -786,7 +807,7 @@ impl Core {
     fn last_used(&self) -> usize {
         let there = (0..self.windows.len()).filter(|&w| {
             let win = &self.windows[w];
-            !win.hidden && !win.unborn
+            !win.hidden && !win.unborn && !win.closing
         });
         there.max_by_key(|&w| self.windows[w].used).unwrap_or(0)
     }
@@ -960,7 +981,8 @@ impl Core {
             let right = row.tabs.left() + strip::width_of(n, width);
             let tabs = row.tabs.with_max_x(right.min(row.tabs.right()));
             if let Some(handle) = win.handle {
-                crate::frame::set_row(handle, &row, tabs, ui.pixels_per_point());
+                let takes_tabs = win.dialog.is_none();
+                crate::frame::set_row(handle, &row, tabs, ui.pixels_per_point(), takes_tabs);
             }
         }
     }
@@ -1019,6 +1041,12 @@ impl Core {
 
     /// The strip of tabs, and what is done there.
     fn show_strip(&mut self, w: usize, ui: &mut egui::Ui, chrome: &Chrome) {
+        let guest = self.guest(w).map(|(from, x)| {
+            let label = self.windows[from].tabs[0].label.clone();
+            (label, x)
+        });
+        let guest = guest.as_ref();
+        let guest = guest.map(|(label, x)| strip::Guest { label, x: *x });
         let win = &mut self.windows[w];
         let room = ui.max_rect();
         let width = std::mem::replace(&mut win.strip_width, room.width());
@@ -1038,8 +1066,8 @@ impl Core {
         win.kept_width
             .take_if(|(_, left)| !in_use || resized || n > *left);
         let tab_width = match win.kept_width {
-            Some((width, _)) => width,
-            None => strip::tab_width(win.strip_width, n),
+            Some((width, _)) if guest.is_none() => width,
+            _ => strip::tab_width(win.strip_width, n + usize::from(guest.is_some())),
         };
         let reveal = std::mem::take(&mut win.reveal) || resized;
         let items = win.tabs.iter().filter_map(|t| {
@@ -1050,11 +1078,12 @@ impl Core {
             })
         });
         let items: Vec<strip::Item> = items.collect();
-        if items.is_empty() {
+        if items.is_empty() && guest.is_none() {
             return;
         }
-        let action = strip::show(ui, chrome, &items, tab_width, win.active, reveal);
-        let Some(action) = action else { return };
+        let shown = strip::show(ui, chrome, &items, guest, tab_width, win.active, reveal);
+        win.strip_left = shown.left;
+        let Some(action) = shown.action else { return };
         let ids: Vec<u64> = items.iter().map(|t| t.id).collect();
         match action {
             strip::Action::Show(at) => self.activate(w, at),
@@ -1149,6 +1178,10 @@ impl Core {
     /// one: as long as there are others, that is only put out of sight, and
     /// the last of them takes it along.
     fn close_window(&mut self, w: usize) {
+        #[cfg(windows)]
+        if let Some(handle) = self.windows[w].handle {
+            crate::frame::closed(handle);
+        }
         let id = self.windows[w].id;
         if w > 0 && self.windows.iter().any(|win| win.host == id) {
             // The other one would go with it. The first window is to take
@@ -1227,6 +1260,119 @@ impl Core {
         });
     }
 
+    /// Where window `w` is held, if it is moved by its only tab and that is
+    /// over the strip of another one. Only Windows says so: elsewhere a tab
+    /// cannot go into another window.
+    fn over(&self, w: usize) -> Option<Over> {
+        #[cfg(test)]
+        return tests::held_over(self.windows[w].id);
+        #[cfg(all(windows, not(test)))]
+        {
+            let over = crate::frame::over(self.windows[w].handle?)?;
+            let mut there = self.windows.iter();
+            let window = there.find(|win| win.handle == Some(over.window));
+            let window = window.map(|win| win.id);
+            let ppp = window.map(|id| self.sh.ctx.input_for(id, |i| i.pixels_per_point()));
+            Some(Over {
+                window,
+                x: over.x as f32 / ppp.unwrap_or(1.0),
+                let_go: over.let_go,
+            })
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            let _ = w;
+            None
+        }
+    }
+
+    /// What [`Core::over`] says of window `w` is over. If it stays it is seen
+    /// again.
+    fn not_over(&self, w: usize, stays: bool) {
+        #[cfg(test)]
+        tests::settle(self.windows[w].id, stays);
+        #[cfg(all(windows, not(test)))]
+        if let Some(handle) = self.windows[w].handle {
+            crate::frame::settle(handle, stays);
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = (w, stays);
+    }
+
+    /// The window whose tab is held over the strip of window `w`, and where
+    /// in the content of `w` the pointer is.
+    fn guest(&self, w: usize) -> Option<(usize, f32)> {
+        let id = self.windows[w].id;
+        (0..self.windows.len()).find_map(|from| {
+            let over = self.over(from)?;
+            (over.window == Some(id)).then_some((from, over.x))
+        })
+    }
+
+    /// Has the tabs go into other windows that were let go of over the strips
+    /// of those. Before a frame of any window: which one is next is up to the
+    /// system.
+    fn settle(&mut self) {
+        let find = |core: &Core| {
+            (0..core.windows.len())
+                .find_map(|w| Some((w, core.over(w).filter(|over| over.let_go)?)))
+        };
+        while let Some((w, over)) = find(self) {
+            let to = over.window.and_then(|id| self.place_of(id));
+            let is_there = |win: &Window| !win.hidden && !win.closing;
+            let to = to.filter(|&to| to != w && is_there(&self.windows[to]));
+            // Another file may have been opened in it in the meantime.
+            let stays = to.is_none() || self.windows[w].tabs.len() > 1;
+            self.not_over(w, stays);
+            if let Some(to) = to {
+                self.take_in(w, to, over.x);
+            }
+        }
+    }
+
+    /// Moves the first tab of window `w` into window `to`, to where it is
+    /// held at `x`. A window closes with its last tab.
+    fn take_in(&mut self, w: usize, to: usize, x: f32) {
+        self.drag = None;
+        self.turn_to(w);
+        let from = &mut self.windows[w];
+        let shown = from.shown().id;
+        let mut tab = from.tabs.remove(0);
+        tab.leave(&mut self.sh);
+        tab.without_window();
+        from.show_when_ready.take_if(|id| *id == tab.id);
+        let is_empty = from.tabs.is_empty();
+        if is_empty {
+            from.tabs.push(Tab::new(&self.sh));
+            from.active = 0;
+        } else {
+            self.show_next(w, shown);
+        }
+
+        self.turn_to(to);
+        tab.move_to_window(&self.sh);
+        let win = &mut self.windows[to];
+        if win.shown().path.is_none() {
+            // No file was open in it.
+            win.tabs = vec![tab];
+            win.show_when_ready = None;
+            self.entered(to);
+        } else {
+            let n = win.tabs.len();
+            let width = strip::tab_width(win.strip_width, n + 1);
+            let at = strip::place(x, win.strip_left, width, n);
+            win.tabs.insert(at, tab);
+            win.active += usize::from(at <= win.active);
+            self.activate(to, at);
+        }
+        self.label_tabs();
+        // While texpeek still has the keyboard.
+        self.focus(to);
+        if is_empty {
+            self.close_window(w);
+        }
+    }
+
     /// Where the pointer is to hold window `w`, whose content is as large as
     /// this: by the tab that is dragged.
     fn grip(&self, w: usize, size: Vec2) -> Option<Pos2> {
@@ -1288,7 +1434,13 @@ impl Core {
         }
         let focused = ctx.input(|i| i.raw.viewports.get(&to).and_then(|v| v.focused));
         if !held {
-            ctx.send_viewport_cmd_to(to, ViewportCommand::Focus);
+            #[cfg(windows)]
+            let is_over = self.windows[new].handle.is_some_and(crate::frame::let_go);
+            #[cfg(not(windows))]
+            let is_over = false;
+            if !is_over {
+                ctx.send_viewport_cmd_to(to, ViewportCommand::Focus);
+            }
         } else if at.is_some() && !cfg!(windows) {
             // The next move of the pointer brings the next frame.
             return;
@@ -1681,6 +1833,7 @@ impl Core {
     /// Runs before every frame of the first window, and also while that is
     /// minimized or hidden, when no frame is drawn.
     fn logic(&mut self, ctx: &egui::Context) {
+        self.settle();
         if self.windows[0].closing {
             // No frame has been drawn since that was asked for.
             self.close_window(0);
@@ -1730,6 +1883,7 @@ impl Core {
 
     /// Draws a frame of a window.
     fn draw(&mut self, id: ViewportId, ui: &mut egui::Ui) {
+        self.settle();
         // It may have been closed since.
         let Some(w) = self.place_of(id) else { return };
         if w == 0 {
@@ -2086,10 +2240,25 @@ mod tests {
         there: Vec<ViewportId>,
         /// What windows were told, the first one too.
         told: Vec<(ViewportId, ViewportCommand)>,
+        /// The window that is held over the strip of another one.
+        over: Option<(ViewportId, Over)>,
+        /// Those of these that were not to be seen any more, or again.
+        settled: Vec<(ViewportId, bool)>,
     }
 
     thread_local! {
         static SYSTEM: RefCell<System> = RefCell::default();
+    }
+
+    pub(super) fn held_over(id: ViewportId) -> Option<Over> {
+        SYSTEM.with_borrow(|s| s.over.filter(|(held, _)| *held == id).map(|(_, over)| over))
+    }
+
+    pub(super) fn settle(id: ViewportId, stays: bool) {
+        SYSTEM.with_borrow_mut(|s| {
+            s.over = None;
+            s.settled.push((id, stays));
+        });
     }
 
     /// How much further than its content a window reaches on the screen.
@@ -4772,6 +4941,43 @@ mod tests {
             }
         }
 
+        /// Holds a window by its only tab, with the pointer `x` along the
+        /// content of window `to`, in its strip.
+        fn hold(&mut self, id: ViewportId, to: ViewportId, x: f32) {
+            let over = Over {
+                window: Some(to),
+                x,
+                let_go: false,
+            };
+            SYSTEM.with_borrow_mut(|s| s.over = Some((id, over)));
+            self.wanted = vec![(to, Duration::ZERO)];
+        }
+
+        /// Lets go of it there.
+        fn let_go(&mut self) {
+            let (id, to) = SYSTEM.with_borrow_mut(|s| {
+                let (id, over) = s.over.as_mut().unwrap();
+                over.let_go = true;
+                (*id, over.window.unwrap())
+            });
+            self.wanted = vec![(id, Duration::ZERO), (to, Duration::ZERO)];
+        }
+
+        /// The names on the tabs in the last frame, from left to right.
+        fn names_shown(&self) -> Vec<String> {
+            let mut names: Vec<(f32, String)> = Vec::new();
+            for s in &self.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.pos.y < strip::STRIP
+                    && t.galley.text().ends_with(".pdf")
+                {
+                    names.push((t.pos.x, t.galley.text().to_owned()));
+                }
+            }
+            names.sort_by(|a, b| a.0.total_cmp(&b.0));
+            names.into_iter().map(|(_, name)| name).collect()
+        }
+
         /// Draws frames of all windows until `done`.
         fn until_all(&mut self, done: impl Fn(&App) -> bool) {
             let end = Instant::now() + Duration::from_secs(20);
@@ -5380,6 +5586,195 @@ mod tests {
         assert_eq!(w.app.windows.len(), 1);
         let there = SYSTEM.with_borrow(|s| s.there.clone());
         assert_eq!(there, [ViewportId::ROOT]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Held over the strip of another window by its tab, a window shows
+    /// where that would go, and let go of there, the tab goes into it.
+    #[test]
+    fn a_tab_is_dragged_into_another_window() {
+        const ROOT: ViewportId = ViewportId::ROOT;
+        let dir = folder("into", &["a.pdf", "b.pdf", "c.pdf"]);
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone(), c.clone()]);
+        let id = w.take_out(1);
+        w.until_all(|app| app.windows.iter().all(|w| !w.shown().waits()));
+        w.focus_on(id);
+        w.frame(Vec::new());
+        assert_eq!(w.names_shown(), ["a.pdf", "c.pdf"]);
+        let (left, right) = (w.tab_at(0).x, w.tab_at(1).x);
+        let moved = w.app.windows[1].tabs[0].id;
+
+        // The others make room for it as it is moved along.
+        for (x, names) in [
+            (2.0, ["b.pdf", "a.pdf", "c.pdf"]),
+            (right, ["a.pdf", "b.pdf", "c.pdf"]),
+            (590.0, ["a.pdf", "c.pdf", "b.pdf"]),
+        ] {
+            w.hold(id, ROOT, x);
+            w.frame(Vec::new());
+            assert_eq!(w.names_shown(), names, "{x}");
+        }
+        assert!(has(&w.app, 0, &[&a, &c]) && has(&w.app, 1, &[&b]));
+        // Off the strip, nothing has changed.
+        SYSTEM.with_borrow_mut(|s| s.over = None);
+        w.frame(Vec::new());
+        assert_eq!(w.names_shown(), ["a.pdf", "c.pdf"]);
+        w.frame(Vec::new());
+        assert_eq!((w.tab_at(0).x, w.tab_at(1).x), (left, right));
+
+        // Let go of, it is shown there, and its window is gone.
+        told(id);
+        told(ROOT);
+        w.hold(id, ROOT, right);
+        w.let_go();
+        w.top_first_until(&[id, ROOT], |app| app.windows.len() == 1);
+        assert!(has(&w.app, 0, &[&a, &b, &c]));
+        assert_eq!((w.app.active, w.app.tabs[1].id), (1, moved));
+        assert!(told(id).contains(&ViewportCommand::Visible(false)));
+        assert!(told(ROOT).contains(&ViewportCommand::Focus));
+        SYSTEM.with_borrow(|s| assert_eq!(s.settled, [(id, false)]));
+        w.focus_on(ROOT);
+        w.until(|app| !app.tabs[1].waits());
+        assert_eq!(w.title(), "b.pdf - texpeek");
+        // It was not closed: there is nothing to have back.
+        assert!(w.app.closed.is_empty());
+        w.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+        assert!(has(&w.app, 0, &[&a, &b, &c]));
+        // It can be dragged out again.
+        let again = w.take_out(1);
+        assert_ne!(again, id);
+        assert!(has(&w.app, 0, &[&a, &c]) && has(&w.app, 1, &[&b]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first window can go into another one too. It is only out of sight
+    /// then, and texpeek goes on without it.
+    #[test]
+    fn the_first_window_goes_into_another_one() {
+        const ROOT: ViewportId = ViewportId::ROOT;
+        let dir = folder("first-into", &["a.pdf", "b.pdf", "c.pdf"]);
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone()]);
+        let id = w.take_out(1);
+        w.until_all(|app| app.windows.iter().all(|w| !w.shown().waits()));
+        w.focus_on(ROOT);
+        w.hold(ROOT, id, 2.0);
+        w.frame_of(id, Vec::new());
+        assert_eq!(w.names_shown(), ["a.pdf", "b.pdf"]);
+        told(ROOT);
+        w.let_go();
+        w.top_first_until(&[ROOT, id], |app| app.windows[0].hidden);
+        assert!(has(&w.app, 1, &[&a, &b]));
+        assert_eq!(w.app.windows[1].active, 0);
+        let said = told(ROOT);
+        assert!(said.contains(&ViewportCommand::Visible(false)), "{said:?}");
+        assert!(!said.contains(&ViewportCommand::Close), "{said:?}");
+        // Files go to the window that is left, and the tabs come out of it.
+        w.open(&c);
+        w.until_all(|app| app.windows[1].active == 2);
+        assert!(has(&w.app, 1, &[&a, &b, &c]));
+        w.frame_of(id, Vec::new());
+        w.drag_in(id, 2, pos2(200.0, 300.0));
+        assert!(has(&w.app, 1, &[&a, &b]) && has(&w.app, 2, &[&c]));
+        let new = w.app.windows[2].id;
+        w.frame_of(id, vec![press(pos2(200.0, 300.0), false)]);
+        // And in again, where nothing is drawn of the first window.
+        w.until_all(|app| app.drag.is_none() && !app.windows[2].shown().waits());
+        w.hold(new, id, 590.0);
+        w.let_go();
+        w.top_first_until(&[new, id], |app| app.windows.len() == 2);
+        assert!(has(&w.app, 1, &[&a, &b, &c]));
+        close(&mut w, id);
+        assert!(told(ROOT).contains(&ViewportCommand::Close));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window a tab goes back into may be the one it has just come out
+    /// of, with the first one minimized all the time: that is drawn no more,
+    /// but has to take new windows over.
+    #[test]
+    fn a_tab_goes_back_while_the_first_window_is_minimized() {
+        let dir = folder("goes-back", &["a.pdf", "b.pdf", "c.pdf"]);
+        let [a, b, c] = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone()]);
+        let two = w.take_out(1);
+        w.focus_on(two);
+        w.open(&c);
+        w.until_all(|app| app.windows[1].active == 1);
+        w.app.windows[0].asleep.store(true, Ordering::Relaxed);
+        w.frame_of(two, Vec::new());
+        w.drag_in(two, 1, pos2(200.0, 300.0));
+        let three = w.app.windows[2].id;
+        w.frame_of(two, vec![press(pos2(200.0, 300.0), false)]);
+        assert!(has(&w.app, 1, &[&b]) && has(&w.app, 2, &[&c]));
+        assert_eq!(w.app.windows[2].host, two);
+        // The one that has the other as a part of it goes into that.
+        w.hold(two, three, 590.0);
+        w.let_go();
+        w.frame_of(two, Vec::new());
+        assert!(has(&w.app, 2, &[&c, &b]));
+        // It is gone once the first window has taken that over.
+        assert!(w.app.windows[1].closing);
+        assert_eq!(w.app.last_used(), 2);
+        SYSTEM.with_borrow(|s| assert_eq!(s.settled, [(two, false)]));
+        w.frame(Vec::new());
+        assert_eq!(w.app.windows.len(), 2);
+        assert!(has(&w.app, 0, &[&a]) && has(&w.app, 1, &[&c, &b]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing is lost if things are no longer as they were when a window
+    /// came over a strip.
+    #[test]
+    fn a_window_that_cannot_go_into_another_one_is_seen_again() {
+        const ROOT: ViewportId = ViewportId::ROOT;
+        let dir = folder("cannot-go", &["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+        let [a, b, c, d] = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(|f| dir.join(f));
+        let mut w = Window::with(&[a.clone(), b.clone(), c.clone()]);
+        let two = w.take_out(1);
+        let three = w.take_out(1);
+        // The other one has been closed.
+        w.hold(three, two, 100.0);
+        close(&mut w, two);
+        w.let_go();
+        w.frame_of(three, Vec::new());
+        SYSTEM.with_borrow_mut(|s| assert_eq!(std::mem::take(&mut s.settled), [(three, true)]));
+        assert!(has(&w.app, 0, &[&a]) && has(&w.app, 1, &[&c]));
+        // Another file has been opened in this one: that stays.
+        w.focus_on(three);
+        w.open(&d);
+        w.until_all(|app| app.windows[1].active == 1);
+        w.hold(three, ROOT, 590.0);
+        w.let_go();
+        w.frame(Vec::new());
+        SYSTEM.with_borrow(|s| assert_eq!(s.settled, [(three, true)]));
+        assert!(has(&w.app, 0, &[&a, &c]) && has(&w.app, 1, &[&d]));
+        assert_eq!(w.app.active, 1);
+        w.until_all(|app| app.windows.iter().all(|w| !w.shown().waits()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where there are more tabs than fit, the strip goes on to those at its
+    /// end while a tab is held there.
+    #[test]
+    fn a_tab_is_dragged_into_a_full_strip() {
+        let (dir, mut w) = full_strip("into-full", 9);
+        w.wait(30);
+        let id = w.take_out(0);
+        w.wait(30);
+        w.click(w.left_of(0) + 30.0, egui::PointerButton::Primary);
+        w.wait(60);
+        assert!(w.is_in_view(0) && !w.is_in_view(7));
+        let end = w.app.strip_width + w.left_of(0) - 4.0;
+        w.hold(id, ViewportId::ROOT, end);
+        w.wait(200);
+        assert!(w.is_in_view(7));
+        w.let_go();
+        w.frame(Vec::new());
+        assert_eq!((w.app.tabs.len(), w.app.active), (9, 8));
+        w.wait(60);
+        assert!(w.is_in_view(8));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

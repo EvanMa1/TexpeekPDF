@@ -70,6 +70,10 @@ impl Handle {
         search.found
     }
 
+    pub fn from_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> Handle {
+        Handle(hwnd as isize)
+    }
+
     pub fn hwnd(self) -> windows_sys::Win32::Foundation::HWND {
         self.0 as windows_sys::Win32::Foundation::HWND
     }

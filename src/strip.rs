@@ -29,7 +29,7 @@ const PAD: f32 = 10.0;
 const CLOSE_ROOM: f32 = 24.0;
 const CLOSE: f32 = 18.0;
 /// How far a tab has to be dragged off the strip to come loose from it.
-const LOOSE: f32 = 24.0;
+pub const LOOSE: f32 = 24.0;
 
 /// What was done to a tab; the number is its place in the strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +74,12 @@ pub fn tab_width(room: f32, n: usize) -> f32 {
     ((room + GAP) / n.max(1) as f32 - GAP)
         .floor()
         .clamp(*WIDTHS.start(), *WIDTHS.end())
+}
+
+/// Where in the strip a tab goes that is held at `x`, with `n` others there.
+/// The first one begins at `left`, and each is `width` wide.
+pub fn place(x: f32, left: f32, width: f32, n: usize) -> usize {
+    (((x - left) / (width + GAP)).max(0.0) as usize).min(n)
 }
 
 /// How wide `n` tabs are together, each `width` wide.
@@ -166,6 +172,20 @@ pub struct Item<'a> {
     pub label: &'a str,
 }
 
+/// A tab of another window that is held over the strip.
+pub struct Guest<'a> {
+    pub label: &'a str,
+    /// Where the pointer holds it.
+    pub x: f32,
+}
+
+/// The strip as it was shown.
+pub struct Shown {
+    pub action: Option<Action>,
+    /// Where the first tab begins, which may be out of view.
+    pub left: f32,
+}
+
 /// The edge of the tab shown, whose own place is `rect`: from the toolbar on
 /// its left up, around, and down to the toolbar on its right.
 fn outline(rect: Rect) -> Vec<Pos2> {
@@ -226,15 +246,16 @@ fn paint_shown(painter: &egui::Painter, rect: Rect, fill: Color32, line: Color32
 }
 
 /// Shows the tabs, each `width` wide. With `reveal`, the active one is
-/// scrolled into view.
+/// scrolled into view. Where a guest is held, the others make room for it.
 pub fn show(
     ui: &mut egui::Ui,
     chrome: &Chrome,
     tabs: &[Item],
+    guest: Option<Guest>,
     width: f32,
     active: usize,
     reveal: bool,
-) -> Option<Action> {
+) -> Shown {
     let step = width + GAP;
     let mut action = None;
     ui.style_mut().always_scroll_the_only_direction = true;
@@ -251,22 +272,41 @@ pub fn show(
         .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
-            let size = vec2(width_of(tabs.len(), width) + 2.0 * FLARE, STRIP);
+            let n = tabs.len() + usize::from(guest.is_some());
+            let size = vec2(width_of(n, width) + 2.0 * FLARE, STRIP);
             let (all, _) = ui.allocate_exact_size(size, Sense::hover());
             let first = all.left() + FLARE;
             let slot = |i: usize| {
                 let at = pos2(first + step * i as f32, all.top() + TOP);
                 Rect::from_min_size(at, vec2(width, TAB))
             };
+            let guest = guest.map(|g| (place(g.x, first, width, tabs.len()), g.label));
+            let slot_of = |i: usize| i + usize::from(guest.is_some_and(|(at, _)| i >= at));
+            let paint_label = |ui: &egui::Ui, rect: Rect, label: &str, color, room| {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label.to_owned(),
+                    chrome::small(),
+                    color,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width - PAD - room);
+                let galley = ui.painter().layout_job(job);
+                // The labels are at one height, whichever tab is shown.
+                let y = rect.top() + (TAB - BELOW - galley.size().y) / 2.0;
+                let at = pos2(rect.left() + PAD, y);
+                ui.painter().galley(at, galley, color);
+            };
+            let paint_light = |ui: &egui::Ui, rect: Rect| {
+                let shape = rect.with_max_y(rect.bottom() - BELOW);
+                ui.painter().rect_filled(shape, 6.0, chrome.tab_hover());
+            };
             let mut hovered = None;
             for (i, tab) in tabs.iter().enumerate() {
-                let rect = slot(i);
+                let rect = slot(slot_of(i));
                 let id = egui::Id::unique(("tab", tab.id));
                 let before = ui.ctx().read_response(id);
                 moved |= before.is_some_and(|b| b.rect != rect);
                 // Not focusable: the keys are for the pages.
                 let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
-                // The labels are at one height, whichever tab is shown.
                 let y = rect.top() + (TAB - BELOW) / 2.0;
                 let center = pos2(rect.right() - 4.0 - CLOSE / 2.0, y);
                 let x = Rect::from_center_size(center, Vec2::splat(CLOSE));
@@ -291,22 +331,10 @@ pub fn show(
                 if i == active {
                     paint_shown(ui.painter(), rect, base, chrome.line);
                 } else if over {
-                    let shape = rect.with_max_y(rect.bottom() - BELOW);
-                    ui.painter().rect_filled(shape, 6.0, base);
+                    paint_light(ui, rect);
                 }
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    tab.label.to_owned(),
-                    chrome::small(),
-                    color,
-                );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(if i == active || over {
-                    width - PAD - CLOSE_ROOM
-                } else {
-                    width - 2.0 * PAD
-                });
-                let galley = ui.painter().layout_job(job);
-                let at = pos2(rect.left() + PAD, y - galley.size().y / 2.0);
-                ui.painter().galley(at, galley, color);
+                let room = if i == active || over { CLOSE_ROOM } else { PAD };
+                paint_label(ui, rect, tab.label, color, room);
                 if i == active || over {
                     let fill = if close.is_pointer_button_down_on() {
                         chrome.pressed(base)
@@ -339,8 +367,7 @@ pub fn show(
                     && let Some(p) = response.interact_pointer_pos()
                 {
                     let window = ui.ctx().content_rect();
-                    let to = ((p.x - first) / step).max(0.0) as usize;
-                    let to = to.min(tabs.len() - 1);
+                    let to = place(p.x, first, width, tabs.len() - 1);
                     if tabs.len() == 1 {
                         action = Some(Action::MoveWindow);
                     } else if is_off(p, window) {
@@ -370,9 +397,18 @@ pub fn show(
                     chrome::hint(response, &tab.path.display().to_string());
                 }
             }
+            if let Some((at, label)) = guest {
+                paint_light(ui, slot(at));
+                paint_label(ui, slot(at), label, chrome.text, PAD);
+            }
             // Hairlines between tabs that have no fill of their own.
-            for i in 1..tabs.len() {
-                let plain = |i: usize| i != active && hovered != Some(i);
+            let filled = [
+                Some(slot_of(active)),
+                hovered.map(slot_of),
+                guest.map(|(at, _)| at),
+            ];
+            for i in 1..n {
+                let plain = |i: usize| !filled.contains(&Some(i));
                 if plain(i - 1) && plain(i) {
                     let r = slot(i);
                     ui.painter().vline(
@@ -382,9 +418,10 @@ pub fn show(
                     );
                 }
             }
-            if reveal {
+            let reveal = reveal.then(|| slot_of(active));
+            if let Some(i) = guest.map(|(at, _)| at).or(reveal) {
                 // Clear of the fading edge.
-                ui.scroll_to_rect(slot(active).expand2(vec2(20.0, 0.0)), None);
+                ui.scroll_to_rect(slot(i).expand2(vec2(20.0, 0.0)), None);
             }
             all.left()
         });
@@ -394,7 +431,10 @@ pub fn show(
     if moved || (scrolled - strip.state.clamped_offset().x).abs() > 0.5 {
         ui.ctx().request_repaint();
     }
-    action
+    Shown {
+        action,
+        left: strip.inner + FLARE,
+    }
 }
 
 #[cfg(test)]
@@ -522,7 +562,7 @@ mod tests {
         let width = tab_width(320.0, tabs.len());
         let mut out = ctx.run_ui(input, |ui| {
             let c = Chrome::of(false);
-            if let Some(a) = show(ui, c, tabs, width, active, false) {
+            if let Some(a) = show(ui, c, tabs, None, width, active, false).action {
                 got = Some(a);
             }
         });

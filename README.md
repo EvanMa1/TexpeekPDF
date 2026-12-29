@@ -50,6 +50,7 @@ Numbers of sections, citations by author and year, and figures and tables that a
 
 - One window can hold several PDFs. Each tab has its own position, zoom and search.
 - Drag a tab sideways to reorder it, or out of the tab bar to make it a new window.
+- Drag a tab to the tab bar of another window and release the button to move it there, also if it is the only tab of its window (Windows only). Tabs cannot be moved between a window opened with `--new-window` and the others.
 - If files have the same name, the folder is shown in front of the title.
 - Context menu of a tab: open containing folder, copy path, close, close others.
 - If the program is already running, further files open in the existing window. The command line option `--new-window` opens a separate one.
@@ -194,7 +195,7 @@ In the program: ☰ → Help → Mouse and keys.
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next tab, previous tab |
 | `Ctrl+W`, middle click on a tab | Close the tab |
 | `Ctrl+Shift+T` | Reopen the tab closed last |
-| Drag a tab | Reorder; out of the tab bar, make it a new window |
+| Drag a tab | Reorder; out of the tab bar, make it a new window; to the tab bar of another window, move it there |
 | `F9` | Outline |
 | `Ctrl+I` | Night mode |
 | `F5` | Reload the PDF |

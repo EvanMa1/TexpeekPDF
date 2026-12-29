@@ -70,6 +70,14 @@ itself. This has some consequences, all of them in `src/app.rs`:
   window is drawn next. `Core::before` gives each its own.
 - The window a tab was dragged out of may never hear that the button was let go of, since the new
   one is in the way. It is told so (`Window::let_go`).
+- A window that is dragged by its only tab, be it a new one or not, is moved by Windows until the
+  button is let go of. `src/frame.rs` looks on (`follow_tab`): while the pointer is in the row of
+  another window, the one that is moved is kept out of sight and stays where it is, and the other
+  one shows its tab among its own (`Core::guest`). Nothing else changes until the button is let go
+  of there. Then the tab goes into that window with the next frame of any window (`Core::settle`),
+  and its old window is closed. Dragged by the title bar, a window does not do this.
+- Elsewhere than on Windows a window does not know what is under it, so a tab cannot go into
+  another one there.
 
 ## Tabs that come back
 
