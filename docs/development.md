@@ -100,7 +100,8 @@ texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 - To have something of its own on the pages, such as notes, the program has an `Overlay`. It
   draws on each page in view, over its picture, and hears of the mouse before texpeek does.
 - With `Reader::set_words`, what is said to the user is in another language. What MuPDF and the
-  system say about an error is passed on as it is.
+  system say about an error is passed on as it is. With `Reader::set_colors`, the parts around
+  the pages have the colors of the program.
 - eframe and egui have to be of the version that texpeek has.
 - The program gives a name of its own to what it takes from `texpeek::state` and
   `texpeek::instance`. With the one of texpeek, they would share their settings, and one would

@@ -52,7 +52,7 @@ use std::sync::mpsc::Receiver;
 use egui::{Key, Modifiers, Rect};
 
 use crate::app::{self, Outcome, Shared};
-use crate::chrome::Chrome;
+pub use crate::chrome::Chrome;
 use crate::editor::Editor;
 pub use crate::layout::Anchor;
 use crate::state::{self, Position, Settings, Store};
@@ -84,6 +84,8 @@ pub struct Reader {
     focused: bool,
     /// In the last frame, something was open over the pages.
     covered: bool,
+    /// Of what is around the pages, in a light window and in a dark one.
+    colors: [Chrome; 2],
 }
 
 impl Reader {
@@ -110,6 +112,7 @@ impl Reader {
             wheel_was_before: false,
             focused: false,
             covered: false,
+            colors: [false, true].map(|dark| *Chrome::of(dark)),
         }
     }
 
@@ -118,6 +121,16 @@ impl Reader {
     /// see [`Reader::load_font_for`].
     pub fn set_words(&mut self, words: &'static Words) {
         self.sh.words = words;
+    }
+
+    /// The colors of what is around the pages, in a light window and in a dark
+    /// one, in place of those of texpeek. [`Chrome::of`] gives those, for what
+    /// is to stay.
+    ///
+    /// Menus and scroll bars have the looks of egui, which are the program's to
+    /// set after [`Reader::new`].
+    pub fn set_colors(&mut self, light: Chrome, dark: Chrome) {
+        self.colors = [light, dark];
     }
 
     /// How much memory the pictures of the pages may take, in bytes, of all
@@ -325,7 +338,8 @@ impl Reader {
             }
             tab.handle_global_input(sh);
         }
-        tab.ui(sh, ui, Chrome::of(ui.visuals().dark_mode), overlay);
+        let chrome = &self.colors[usize::from(ui.visuals().dark_mode)];
+        tab.ui(sh, ui, chrome, overlay);
 
         self.focused = ctx.memory(|m| m.focused().is_some());
         self.covered = behind || egui::Popup::is_any_open(ctx);
@@ -756,6 +770,37 @@ mod tests {
         folder_gone: |folder| format!("<gone {folder}>"),
         windows_error: |folder, code| format!("<{code} for {folder:?}>"),
     };
+
+    #[test]
+    fn it_has_the_colors_of_the_program() {
+        let mut p = Program::with("nolinks.pdf");
+        let has = |p: &Program, color: egui::Color32| {
+            let mut fills = p.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            });
+            fills.any(|fill| fill == color)
+        };
+        let (light, dark) = (*Chrome::of(false), *Chrome::of(true));
+        let mine = Chrome {
+            canvas: egui::Color32::from_rgb(1, 200, 3),
+            bar: egui::Color32::from_rgb(4, 201, 6),
+            ..light
+        };
+        let look = |p: &mut Program, theme| {
+            p.ctx.set_theme(theme);
+            p.frame(Vec::new());
+            p.frame(Vec::new());
+        };
+        look(&mut p, egui::Theme::Light);
+        assert!(has(&p, light.bar) && has(&p, light.canvas));
+        p.reader.set_colors(mine, dark);
+        look(&mut p, egui::Theme::Light);
+        assert!(has(&p, mine.bar) && has(&p, mine.canvas));
+        assert!(!has(&p, light.canvas));
+        look(&mut p, egui::Theme::Dark);
+        assert!(has(&p, dark.bar) && has(&p, dark.canvas));
+    }
 
     /// Nothing around the pages is said in English to who reads something
     /// else.
