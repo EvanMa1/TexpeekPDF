@@ -453,7 +453,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use egui::{Event, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
+    use egui::{Event, ImeEvent, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 
     use super::*;
     use crate::text::LinkTo;
@@ -807,6 +807,59 @@ mod tests {
         p.key(Modifiers::COMMAND, Key::F);
         p.frame(vec![Event::Text("the".into())]);
         p.until(|p| p.tab().has_searched());
+    }
+
+    /// While an input method is at work, what is in the search bar are not the
+    /// words to look for yet: the search is still for those before.
+    #[test]
+    fn a_search_waits_for_an_input_method() {
+        let ime = |event| Event::Ime(event);
+        let preedit = |text: &str| {
+            ime(ImeEvent::Preedit {
+                active_range_chars: Some(text.len()..text.len()),
+                text: text.into(),
+            })
+        };
+        let commit = |text: &str| ime(ImeEvent::Commit(text.into()));
+        let none = Words::ENGLISH.no_matches;
+        let mut p = Program::with("chinese.pdf");
+        p.key(Modifiers::COMMAND, Key::F);
+        for text in ["x", "xiao", "xiao'lu"] {
+            p.frame(vec![preedit(text)]);
+            for _ in 0..3 {
+                p.frame(Vec::new());
+            }
+            assert!(p.text_rect(text).is_some(), "it is shown as it is typed");
+            assert_eq!((p.tab().searched_for(), p.text_rect(none)), ("", None));
+        }
+        p.frame(vec![preedit(""), commit("小路")]);
+        assert_eq!(p.tab().searched_for(), "小路");
+        p.until(|p| p.tab().has_searched());
+        p.frame(Vec::new());
+        assert!(p.text_rect("1 / 2").is_some());
+
+        // The next word: the matches of the first are still counted.
+        p.frame(vec![preedit("yan")]);
+        p.frame(Vec::new());
+        assert_eq!(p.tab().searched_for(), "小路");
+        assert!(p.text_rect("1 / 2").is_some());
+        // Given up, nothing has changed.
+        p.frame(vec![preedit("")]);
+        p.frame(Vec::new());
+        assert_eq!(p.tab().searched_for(), "小路");
+        p.frame(vec![preedit("yan")]);
+        p.frame(vec![commit("沿")]);
+        assert_eq!(p.tab().searched_for(), "小路沿");
+        p.until(|p| p.tab().has_searched());
+        p.frame(Vec::new());
+        assert!(p.text_rect("1 / 1").is_some());
+
+        // Letters that stay when the reader goes elsewhere are words.
+        p.frame(vec![preedit("zhe")]);
+        p.click(p.on_pages(p.tab().view_size() - vec2(40.0, 40.0)));
+        p.until(|p| p.tab().has_searched() && p.tab().searched_for() == "小路沿zhe");
+        p.frame(Vec::new());
+        assert!(p.text_rect(none).is_some());
     }
 
     /// It is the program that opens files, so the toolbar has no button for it.

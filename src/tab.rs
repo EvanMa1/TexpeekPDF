@@ -206,6 +206,9 @@ struct Find {
     open: bool,
     /// What is in the box.
     text: String,
+    /// An input method is at work there: some of it is not a word yet, but the
+    /// keys pressed for one.
+    composing: bool,
     /// The search asked for: its number, the document and the words.
     asked: Option<(u64, u64, String)>,
     found: Found,
@@ -238,6 +241,24 @@ struct Find {
 }
 
 impl Find {
+    /// Notes whether an input method is at work in the box.
+    fn compose(&mut self, edit: &egui::Response) {
+        use egui::{Event, ImeEvent};
+        edit.ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    Event::Ime(ImeEvent::Preedit { text, .. }) => self.composing = !text.is_empty(),
+                    Event::Ime(ImeEvent::Commit(_)) | Event::WindowFocused(false) => {
+                        self.composing = false;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        // What it leaves there are words then.
+        self.composing &= edit.has_focus();
+    }
+
     /// The next search starts from the current match, if there is one.
     fn start_at_match(&mut self) {
         if let Some(m) = self.found.current()
@@ -838,6 +859,12 @@ impl Tab {
     #[cfg(test)]
     pub fn has_searched(&self) -> bool {
         self.find.found.done
+    }
+
+    /// The words that were last searched for.
+    #[cfg(test)]
+    pub fn searched_for(&self) -> &str {
+        self.find.asked.as_ref().map_or("", |(_, _, text)| text)
     }
 
     /// Where on page `page` the link to the place or address `name` is, from
@@ -1665,6 +1692,7 @@ impl Tab {
 
     fn close_find(&mut self) {
         self.find.open = false;
+        self.find.composing = false;
         self.find.found = Found::default();
         if let (Some(doc), Some(_)) = (&self.doc, self.find.asked.take()) {
             // Ends a search still under way.
@@ -1696,7 +1724,7 @@ impl Tab {
             .asked
             .as_ref()
             .is_some_and(|(_, d, text)| *d == doc && *text == self.find.text);
-        if !self.find.open || asked {
+        if !self.find.open || self.find.composing || asked {
             return;
         }
         // Typed further: the first match is looked for from where the
@@ -2239,10 +2267,11 @@ impl Tab {
                         ui.add_space(6.0);
                         // What comes after the box, to leave room for it.
                         let searching = !self.find.found.done;
-                        let count = if self.find.text.is_empty() {
-                            String::new()
-                        } else {
+                        let asked = self.find.asked.as_ref();
+                        let count = if asked.is_some_and(|(_, _, text)| !text.is_empty()) {
                             find::count_text(&self.find.found, searching, sh.words)
+                        } else {
+                            String::new()
                         };
                         let count =
                             ui.painter()
@@ -2265,6 +2294,7 @@ impl Tab {
                             state.cursor.set_char_range(Some(all));
                             state.store(ui.ctx(), id);
                         }
+                        self.find.compose(&edit);
                         if edit.changed() {
                             self.find.quiet = false;
                             sh.cjk.ensure_for(ui.ctx(), &self.find.text);
