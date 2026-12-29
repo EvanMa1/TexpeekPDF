@@ -103,6 +103,8 @@ texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 - `Reader::selected` is the text that is selected, with its place in the text of the page, and
   `Reader::text_between` the same for two places the program names. `PageText` has that text
   without a window, for a program that only reads a file.
+- `Reader::ask_picture` draws a part of a page for the program, on the same thread as the pages
+  and after those in view.
 - With `Reader::set_words`, what is said to the user is in another language. What MuPDF and the
   system say about an error is passed on as it is. With `Reader::set_colors`, the parts around
   the pages have the colors of the program.

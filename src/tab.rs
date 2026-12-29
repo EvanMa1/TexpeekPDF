@@ -424,6 +424,10 @@ pub struct Tab {
     /// What the pages of the document are called, if that was asked for: its
     /// number, and the answer.
     labels: Option<(u64, Vec<String>)>,
+    /// How many pictures of parts of pages were asked for, and those that
+    /// have come: see [`Tab::ask_picture`].
+    pictures_asked: u64,
+    pub pictures: Vec<(u64, Option<egui::ColorImage>)>,
     selection: Option<Selection>,
     /// The selection is being dragged out.
     selecting: bool,
@@ -512,6 +516,8 @@ impl Tab {
             pages: HashMap::new(),
             pages_asked: HashSet::new(),
             labels: None,
+            pictures_asked: 0,
+            pictures: Vec::new(),
             selection: None,
             selecting: false,
             drag_scrolls: false,
@@ -1344,6 +1350,7 @@ impl Tab {
                         self.labels = Some((doc, labels));
                     }
                 }
+                Reply::Picture { id, picture } => self.pictures.push((id, picture)),
                 Reply::Links { doc, page, links } => {
                     if self.doc.as_ref().map(|d| d.id) == Some(doc) {
                         self.links.insert(page as usize, links);

@@ -301,6 +301,21 @@ impl Tab {
         Some(self.labels.as_ref()?.1.get(page)?)
     }
 
+    /// Asks for a picture of a part of a page, which comes in `pictures`
+    /// under this number.
+    pub fn ask_picture(&mut self, page: usize, part: Rect, scale: f32) -> Option<u64> {
+        self.doc.as_ref()?;
+        self.pictures_asked += 1;
+        let id = self.pictures_asked;
+        self.worker.send(Request::Picture {
+            id,
+            page: page as u32,
+            part,
+            scale,
+        });
+        Some(id)
+    }
+
     /// Scrolls to a place on a page of the document, in the coordinates of
     /// the PDF, or to the top of the page. It may not have been drawn yet.
     pub fn show_place(&mut self, page: usize, place: Option<[f32; 4]>) {

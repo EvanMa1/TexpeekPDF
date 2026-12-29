@@ -50,6 +50,10 @@ const MAX_GLYPHS: usize = 200_000;
 const MAX_LINKS: usize = 5_000;
 /// How the address of a link begins that leads to a place with a name.
 const PLACE: &str = "#nameddest=";
+/// How many pixels a picture of a part of a page has at most, and how many
+/// from one side to the other: a graphics card takes no wider one.
+const MAX_PICTURE: f32 = 10_000_000.0;
+const MAX_SIDE: f32 = 8_000.0;
 /// A search stops after this many matches.
 pub const MAX_HITS: usize = 20_000;
 #[derive(Clone, Debug)]
@@ -451,6 +455,31 @@ impl Renderer {
         self.draw(key.page, b, scale, r, key.dark)
     }
 
+    /// Draws a part of a page, in points from its top left corner, with
+    /// `scale` pixels a point, or fewer if it would be too large.
+    pub fn picture(&mut self, page: u32, part: egui::Rect, scale: f32) -> Result<RgbImage, String> {
+        let b = *self
+            .bounds
+            .get(page as usize)
+            .ok_or_else(|| format!("no page {}", page + 1))?;
+        let whole = egui::vec2(b.x1 - b.x0, b.y1 - b.y0);
+        let on_page = part.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, whole));
+        let is_scale = scale.is_finite() && scale > 0.0;
+        if !is_scale || part.any_nan() || !on_page.is_positive() {
+            return Err("there is nothing to draw".into());
+        }
+        let most = (MAX_PICTURE / on_page.area()).sqrt();
+        let scale = scale.min(most).min(MAX_SIDE / on_page.size().max_elem());
+        let (w, h) = tiles::page_px(whole.x, whole.y, scale);
+        let r = tiles::PxRect {
+            x0: (on_page.min.x * scale).floor() as i32,
+            y0: (on_page.min.y * scale).floor() as i32,
+            x1: ((on_page.max.x * scale).ceil() as i32).min(w),
+            y1: ((on_page.max.y * scale).ceil() as i32).min(h),
+        };
+        self.draw(page, b, scale, r, None)
+    }
+
     /// Renders pixels `r` of page `page`, whose bounds are `b`, at `scale`.
     fn draw(
         &mut self,
@@ -779,6 +808,14 @@ pub enum Request {
     /// Which annotations are left out of the pages, from now on and in any
     /// document. What was drawn already stays until the next `Reload`.
     Hide(Option<IsHidden>),
+    /// A picture of a part of a page of the document there is, in points from
+    /// the page's top left corner, with `scale` pixels a point.
+    Picture {
+        id: u64,
+        page: u32,
+        part: egui::Rect,
+        scale: f32,
+    },
     /// The tiles the GUI wants, most important first. Replaces any earlier
     /// list. `received` lists tiles the GUI got since its last `Want`.
     Want {
@@ -866,6 +903,11 @@ pub enum Reply {
     /// Search `id` has been through every page, or found [`MAX_HITS`].
     SearchDone {
         id: u64,
+    },
+    /// The answer to a `Picture`, None if there is nothing to draw.
+    Picture {
+        id: u64,
+        picture: Option<egui::ColorImage>,
     },
     /// The answer to the request `id` of what something refers to: the place,
     /// None if there is none or it is not certain which, and what is there,
@@ -961,6 +1003,9 @@ struct WorkerState {
     /// The pages whose text is asked for, the last one first:
     /// where the reader is now, not what was scrolled past.
     contents: Vec<u32>,
+    /// The pictures of parts of pages that are asked for: the number of each,
+    /// the page, the part of it and its scale.
+    pictures: VecDeque<(u64, u32, egui::Rect, f32)>,
     /// The search under way, a page at a time between tiles.
     search: Option<SearchJob>,
 }
@@ -975,6 +1020,14 @@ struct SearchJob {
 }
 
 impl WorkerState {
+    /// A part of a page, if that can be drawn.
+    fn picture(&mut self, page: u32, part: egui::Rect, scale: f32) -> Option<egui::ColorImage> {
+        let (_, renderer) = self.current.as_mut()?;
+        let img = renderer.picture(page, part, scale).ok()?;
+        let size = [img.width, img.height];
+        Some(egui::ColorImage::from_rgb(size, &img.pixels))
+    }
+
     /// Whether the pages are being looked through for what can be mentioned.
     fn is_indexing(&self) -> bool {
         !self.marks.is_empty() && self.index.is_none()
@@ -1076,6 +1129,7 @@ fn worker_main(
         marks: Vec::new(),
         index: None,
         contents: Vec::new(),
+        pictures: VecDeque::new(),
         search: None,
     };
     loop {
@@ -1085,6 +1139,7 @@ fn worker_main(
             && st.again.is_empty()
             && !st.is_indexing()
             && st.contents.is_empty()
+            && st.pictures.is_empty()
             && st.search.is_none();
         if idle {
             let next = match rx.recv_timeout(REST) {
@@ -1121,6 +1176,9 @@ fn worker_main(
         let Some(key) = st.queue.pop_front() else {
             let sent = if !st.contents.is_empty() {
                 send_content(&mut st, &tx)
+            } else if let Some((id, page, part, scale)) = st.pictures.pop_front() {
+                let picture = st.picture(page, part, scale);
+                tx.send(Reply::Picture { id, picture }).is_ok()
             } else if st.search.is_some() {
                 search_a_page(&mut st, &tx)
             } else {
@@ -1288,6 +1346,12 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
                 renderer.hidden = which;
             }
         }
+        Request::Picture {
+            id,
+            page,
+            part,
+            scale,
+        } => st.pictures.push_back((id, page, part, scale)),
         Request::Want {
             doc,
             keys,
@@ -1442,6 +1506,99 @@ pub mod tests {
 
     fn has(img: &RgbImage, color: [u8; 3]) -> bool {
         img.pixels.as_chunks().0.contains(&color)
+    }
+
+    /// A picture of a part of a page has the pixels that the page has there.
+    #[test]
+    fn a_part_of_a_page_is_drawn() {
+        let mut r = sample();
+        let page = r.render(key(0, 2.0, 0, 0)).unwrap();
+        let part = egui::Rect::from_min_max(egui::pos2(140.0, 130.0), egui::pos2(240.2, 200.0));
+        let picture = r.picture(0, part, 2.0).unwrap();
+        assert_eq!((picture.width, picture.height), (201, 140));
+        assert!(ink(&picture) > 100);
+        for y in 0..picture.height {
+            let at = 3 * ((260 + y) * page.width + 280);
+            let there = &page.pixels[at..at + 3 * picture.width];
+            assert_eq!(
+                &picture.pixels[3 * y * picture.width..][..there.len()],
+                there
+            );
+        }
+
+        // It ends where the page does, and has a limit.
+        let info = r.info().page_sizes[0];
+        let all = r.picture(0, egui::Rect::EVERYTHING, 1.0).unwrap();
+        let size = (info.w.ceil() as usize, info.h.ceil() as usize);
+        assert_eq!((all.width, all.height), size);
+        let large = r.picture(0, egui::Rect::EVERYTHING, 1e9).unwrap();
+        let count = (large.width * large.height) as f32;
+        assert!(count > 0.99 * MAX_PICTURE && count < 1.01 * MAX_PICTURE);
+        let strip = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 0.1));
+        let long = r.picture(0, strip, 1e9).unwrap();
+        assert!((long.width as f32 - MAX_SIDE).abs() < 3.0 && long.height < 5);
+
+        let outside = part.translate(egui::vec2(0.0, 1000.0));
+        for (page, part, scale) in [
+            (0, outside, 1.0),
+            (999, part, 1.0),
+            (0, egui::Rect::NOTHING, 1.0),
+            (0, egui::Rect::NAN, 1.0),
+            (0, part, 0.0),
+            (0, part, -1.0),
+            (0, part, f32::NAN),
+        ] {
+            assert!(r.picture(page, part, scale).is_err(), "{part:?} at {scale}");
+        }
+    }
+
+    /// Pictures of parts of pages come after what is on screen.
+    #[test]
+    fn pictures_wait_for_the_pages() {
+        let w = worker();
+        let doc = w.new_doc_id();
+        let part = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+        let ask = |id, page| {
+            w.send(Request::Picture {
+                id,
+                page,
+                part,
+                scale: 1.0,
+            })
+        };
+        let pictures = |r| match r {
+            Reply::Picture { id, picture } => Some((id, picture.map(|p| p.resolution()))),
+            _ => None,
+        };
+        // Every one is answered, also with nothing open.
+        ask(1, 0);
+        assert_eq!(wait_for(&w, 10.0, pictures), Some((1, None)));
+        w.send(Request::Open {
+            doc,
+            path: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/links.pdf"),
+        });
+        let opened = |r| matches!(r, Reply::Opened { .. }).then_some(());
+        assert!(wait_for(&w, 10.0, opened).is_some());
+        let keys = (0..30).map(|i| TileKey {
+            doc,
+            ..key(0, 8.0, i % 5, i / 5)
+        });
+        w.send(Request::Want {
+            doc,
+            keys: keys.collect(),
+            received: vec![],
+        });
+        ask(2, 0);
+        ask(3, 9999);
+        let mut tiles = 0;
+        let mut next = || {
+            wait_for(&w, 30.0, |r| {
+                tiles += u32::from(matches!(r, Reply::Tile { .. }));
+                pictures(r).map(|picture| (picture, tiles))
+            })
+        };
+        assert_eq!(next(), Some(((2, Some([100, 50])), 30)));
+        assert_eq!(next(), Some(((3, None), 30)));
     }
 
     /// Those of a program are not drawn if it says so. Nothing else changes.
