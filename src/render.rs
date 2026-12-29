@@ -685,14 +685,14 @@ impl Renderer {
     }
 }
 
-/// The text of page `p`, whose bounds are `b`, in reading order. Not what
-/// is cut off, by the edge of the page or around an included figure.
 /// The text of a page with bounds `b`.
 pub fn page_content(p: &Page, b: Rect) -> Result<PageContent, String> {
     let lines = text_lines(p, b)?;
     Ok(PageContent { lines })
 }
 
+/// The text of page `p`, whose bounds are `b`, in reading order. Not what
+/// is cut off, by the edge of the page or around an included figure.
 fn text_lines(p: &Page, b: Rect) -> Result<Vec<Line>, String> {
     let text = p
         .to_text_page(TextPageFlags::CLIP)
