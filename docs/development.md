@@ -100,6 +100,9 @@ texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 - To have something of its own on the pages, such as notes, the program has an `Overlay`. It
   draws on each page in view, over its picture, and hears of the mouse before texpeek does.
   Annotations of the PDF that it draws itself are left out with `Reader::hide_annotations`.
+- `Reader::selected` is the text that is selected, with its place in the text of the page, and
+  `Reader::text_between` the same for two places the program names. `PageText` has that text
+  without a window, for a program that only reads a file.
 - With `Reader::set_words`, what is said to the user is in another language. What MuPDF and the
   system say about an error is passed on as it is. With `Reader::set_colors`, the parts around
   the pages have the colors of the program.

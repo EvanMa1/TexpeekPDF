@@ -3,7 +3,8 @@
 //! own windows have none.
 
 use super::*;
-use crate::render::IsHidden;
+use crate::render::{IsHidden, page_content, sync_transform};
+use crate::text::Cursor;
 
 /// What a program has on the pages of a PDF. Places on a page are in points
 /// from its top left corner, as it is shown; those in the PDF itself, as of its
@@ -66,15 +67,64 @@ impl Space {
     }
 }
 
-impl Doc {
-    pub fn space(&self, page: usize) -> Option<Space> {
-        let to_page = *self.sync.get(page)?;
+impl Space {
+    fn new(to_page: PageTransform, corner: (f32, f32)) -> Option<Space> {
         Some(Space {
             to_page,
             to_media: to_page.invert()?,
-            corner: *self.corners.get(page)?,
+            corner,
         })
     }
+}
+
+impl Doc {
+    pub fn space(&self, page: usize) -> Option<Space> {
+        Space::new(*self.sync.get(page)?, *self.corners.get(page)?)
+    }
+}
+
+/// The text of a page, for a program that reads PDFs without showing them. It
+/// is the same as when text is selected there: so are the numbers of letters.
+pub struct PageText {
+    content: PageContent,
+    space: Space,
+}
+
+impl PageText {
+    pub fn read(page: &mupdf::Page) -> Result<PageText, String> {
+        let bounds = page.bounds().map_err(|e| e.to_string())?;
+        let (to_page, corner) = sync_transform(page.clone(), bounds);
+        Ok(PageText {
+            content: page_content(page, bounds)?,
+            space: Space::new(to_page, corner).ok_or("the page has no size")?,
+        })
+    }
+
+    /// How places on the page belong to those in the PDF.
+    pub fn space(&self) -> Space {
+        self.space
+    }
+
+    /// The text of the letters whose middle is in one of these rectangles on
+    /// the page, with what is between them on a line, and how many letters
+    /// there are on the page before it. None if there are none.
+    pub fn within(&self, rects: &[Rect]) -> Option<(String, usize)> {
+        let (text, from) = self.content.text_in(rects)?;
+        Some((text, self.content.before(from)))
+    }
+
+    /// How many letters there are on the page before a place on it, as
+    /// [`Reader::text_between`](crate::reader::Reader::text_between) has it for
+    /// that place alone.
+    pub fn before(&self, at: Pos2) -> usize {
+        self.content.before(nearest(&self.content, at))
+    }
+}
+
+/// The place in the text of a page nearest to `at`: the start of it if the
+/// page has none.
+fn nearest(content: &PageContent, at: Pos2) -> Cursor {
+    content.cursor_at(at).unwrap_or(content.start())
 }
 
 /// What there is to draw on the pages, for `paint_pages`.
@@ -275,19 +325,47 @@ impl Tab {
         let selection = self
             .selection
             .filter(|s| !s.is_empty() && !self.selecting)?;
+        self.selected_by(&selection)
+    }
+
+    fn selected_by(&self, selection: &Selection) -> Option<Selected> {
         let part = |page| {
             let content = self.pages.get(&page)?;
-            let from = selection.on_page(page, content)?.0;
-            let whole = content.lines.iter().take(from.line);
             Some(SelectedPart {
                 page,
-                before: whole.map(|l| l.glyphs.len()).sum::<usize>() + from.glyph,
+                before: content.before(selection.on_page(page, content)?.0),
                 lines: selection.rects(page, content),
             })
         };
         Some(Selected {
             text: selection.text(&self.pages)?,
             parts: selection.pages().map(part).collect::<Option<_>>()?,
+        })
+    }
+
+    /// The text between two places on pages. Asks for that of pages that is
+    /// not known yet.
+    pub fn text_between(&mut self, a: (usize, Pos2), b: (usize, Pos2)) -> Option<Selected> {
+        let doc = self.doc.as_ref()?;
+        let last = a.0.max(b.0);
+        if last >= doc.sizes.len() {
+            return None;
+        }
+        for page in a.0.min(b.0)..=last {
+            if !self.pages.contains_key(&page) && self.pages_asked.insert(page) {
+                self.worker.send(Request::Content {
+                    doc: doc.id,
+                    page: page as u32,
+                });
+            }
+        }
+        let cursor = |(page, at): (usize, Pos2)| {
+            let content = self.pages.get(&page)?;
+            Some((page, nearest(content, at)))
+        };
+        self.selected_by(&Selection {
+            anchor: cursor(a)?,
+            focus: cursor(b)?,
         })
     }
 

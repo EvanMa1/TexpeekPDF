@@ -953,27 +953,53 @@ impl PageContent {
             return;
         }
         let last = to.line.min(self.lines.len().saturating_sub(1));
-        for i in from.line..=last {
-            let glyphs = self.part(i, from, to);
+        let parts = (from.line..=last).map(|i| (i, self.part(i, from, to)));
+        self.join(parts, out);
+    }
+
+    /// The text of the letters whose middle is in one of these rectangles,
+    /// with what is between them on a line, joined in the same way; and the
+    /// place before it. None if there are none.
+    pub fn text_in(&self, rects: &[Rect]) -> Option<(String, Cursor)> {
+        let is_in = |g: &Glyph| rects.iter().any(|r| r.contains(g.rect.center()));
+        let found: Vec<(usize, usize, &[Glyph])> = (self.lines.iter().enumerate())
+            .filter_map(|(i, l)| {
+                let first = l.glyphs.iter().position(is_in)?;
+                let last = l.glyphs.iter().rposition(is_in)?;
+                Some((i, first, &l.glyphs[first..=last]))
+            })
+            .collect();
+        let &(line, glyph, _) = found.first()?;
+        let mut out = String::new();
+        self.join(found.iter().map(|&(i, _, glyphs)| (i, glyphs)), &mut out);
+        Some((trimmed(out), Cursor { line, glyph }))
+    }
+
+    /// How many letters there are before a place.
+    pub fn before(&self, at: Cursor) -> usize {
+        let whole = self.lines.iter().take(at.line);
+        whole.map(|l| l.glyphs.len()).sum::<usize>() + at.glyph
+    }
+
+    /// Adds parts of lines to `out`, each with the number of its line.
+    fn join<'a>(&self, parts: impl Iterator<Item = (usize, &'a [Glyph])>, out: &mut String) {
+        let mut parts = parts.peekable();
+        while let Some((i, glyphs)) = parts.next() {
             out.extend(glyphs.iter().map(|g| g.c));
-            if i == last {
+            let Some(&(next, glyphs)) = parts.peek() else {
                 break;
-            }
-            if self.lines[i].ends_block {
+            };
+            if self.lines[i..next].iter().any(|l| l.ends_block) {
                 trim_end(out);
                 out.push('\n');
                 continue;
             }
-            if let Some(mark) = self.after_cell(i) {
+            if let Some(mark) = self.after_cell(i).filter(|_| next == i + 1) {
                 trim_end(out);
                 out.push(mark);
                 continue;
             }
-            let next = self
-                .part(i + 1, from, to)
-                .first()
-                .map(|g| g.c)
-                .unwrap_or(' ');
+            let next = glyphs.first().map_or(' ', |g| g.c);
             join_lines(out, next, self.lines[i].cjk);
         }
     }
@@ -1069,6 +1095,13 @@ fn is_broken(a: &[Glyph], b: &[Glyph]) -> bool {
     end.next().is_some_and(|g| is_hyphen(g.c))
         && end.next().is_some_and(|g| g.c.is_alphabetic())
         && b.first().is_some_and(|g| g.c.is_lowercase())
+}
+
+/// A text that was begun at the end of a paragraph or ended at the start of
+/// one: the copy does not begin or end with the break between them.
+fn trimmed(mut s: String) -> String {
+    trim_end(&mut s);
+    s.trim_matches('\n').to_string()
 }
 
 fn trim_end(s: &mut String) {
@@ -1179,10 +1212,7 @@ impl Selection {
             }
             content.text(from, to, &mut out);
         }
-        trim_end(&mut out);
-        // Begun at the end of a paragraph or ended at the start of one:
-        // the copy does not begin or end with the break between them.
-        Some(out.trim_matches('\n').to_string())
+        Some(trimmed(out))
     }
 }
 
@@ -1232,6 +1262,30 @@ mod tests {
                 line("Last words", 100.0, 180.0, true),
             ],
         }
+    }
+
+    /// The letters in rectangles are joined like those that are selected.
+    #[test]
+    fn text_in_rectangles() {
+        let p = page();
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        let of = |rects: &[Rect]| p.text_in(rects).map(|(text, at)| (text, p.before(at)));
+        let some = |text: &str, before: usize| Some((text.to_string(), before));
+        // They go by their middle.
+        assert_eq!(of(&[r(122.0, 130.0, 155.0, 140.0)]), some("quick", 13));
+        assert_eq!(of(&[r(308.0, 130.0, 400.0, 160.0)]), some("pre-", 44));
+        // A broken word is one again, whichever rectangle comes first.
+        let lines = [r(100.0, 142.0, 136.0, 152.0), r(284.0, 130.0, 340.0, 140.0)];
+        assert_eq!(of(&lines), some("the previewer", 40));
+        // What is between two of them on a line belongs to it.
+        let parts = [r(100.0, 130.0, 118.0, 140.0), r(160.0, 130.0, 190.0, 140.0)];
+        assert_eq!(of(&parts), some("The quick brown", 9));
+        // A paragraph ends, also where its last line is left out.
+        let apart = [r(100.0, 142.0, 136.0, 152.0), r(100.0, 180.0, 200.0, 190.0)];
+        assert_eq!(of(&apart), some("viewer\nLast words", 48));
+        assert_eq!(of(&[r(0.0, 0.0, 90.0, 400.0)]), None);
+        assert_eq!(of(&[]), None);
+        assert_eq!(PageContent::default().text_in(&[Rect::EVERYTHING]), None);
     }
 
     fn all(p: &PageContent) -> String {

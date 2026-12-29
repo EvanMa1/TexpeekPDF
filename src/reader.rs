@@ -49,7 +49,7 @@
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use egui::{Key, Modifiers, Rect};
+use egui::{Key, Modifiers, Pos2, Rect};
 
 use crate::app::{self, Outcome, Shared};
 pub use crate::chrome::Chrome;
@@ -58,7 +58,8 @@ pub use crate::layout::Anchor;
 pub use crate::render::{Annotation, IsHidden};
 use crate::state::{self, Position, Settings, Store};
 use crate::synctex::Answer;
-pub use crate::tab::overlay::{OnPage, OnPages, Overlay, Selected, SelectedPart, Space};
+pub use crate::tab::overlay::{OnPage, OnPages, Overlay, PageText};
+pub use crate::tab::overlay::{Selected, SelectedPart, Space};
 use crate::tab::{ErrorKind, Tab};
 use crate::wheel::Wheel;
 pub use crate::words::Words;
@@ -250,6 +251,22 @@ impl Reader {
     /// The text that is selected, once the mouse button is let go of.
     pub fn selected(&self, id: DocId) -> Option<Selected> {
         self.tab(id)?.selected()
+    }
+
+    /// The text between two places, each a page and a point on it, as if it
+    /// had been selected from the one to the other. If they are the same, or
+    /// there is no text, it is empty and has one part without lines.
+    ///
+    /// None while the text of the pages is not known: it is read then, and the
+    /// window drawn again once it is there. None also without such pages.
+    pub fn text_between(
+        &mut self,
+        id: DocId,
+        from: (usize, Pos2),
+        to: (usize, Pos2),
+    ) -> Option<Selected> {
+        let tab = at(&self.docs, id)?;
+        self.docs[tab].text_between(from, to)
     }
 
     pub fn clear_selection(&mut self, id: DocId) {
@@ -615,6 +632,16 @@ mod tests {
             let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             self.goes_on = next.is_zero();
             self.shapes = out.shapes;
+        }
+
+        /// The text between two places of the PDF shown, once it is there.
+        fn between(&mut self, a: (usize, Pos2), b: (usize, Pos2)) -> Selected {
+            let id = self.shown.unwrap();
+            // Asks for it if it is not known.
+            self.reader.text_between(id, a, b);
+            let pages = [a.0, b.0];
+            self.until(|p| pages.iter().all(|&page| p.tab().knows_page(page)));
+            self.reader.text_between(id, a, b).unwrap()
         }
 
         fn until(&mut self, done: impl Fn(&Program) -> bool) {
@@ -1435,6 +1462,92 @@ mod tests {
         assert!((38..48).contains(&part.before), "{}", part.before);
         let on_screen = p.reader.on_screen(id, 0, part.lines[0]).unwrap();
         assert!(on_screen.contains(at));
+    }
+
+    /// The text between two places is as if it had been selected. A program
+    /// that has only the file finds the same in it.
+    #[test]
+    fn text_is_taken_between_two_places() {
+        let mut p = Program::with("nolinks.pdf");
+        let id = p.shown.unwrap();
+        let file = mupdf::Document::open(fixture("nolinks.pdf").to_str().unwrap()).unwrap();
+        let page = PageText::read(&file.load_page(0).unwrap()).unwrap();
+        assert_eq!(p.reader.space(id, 0), Some(page.space()));
+        // Down the left column, and up the right one.
+        for (x, from, to) in [(150.0, 100.0, 190.0), (450.0, 190.0, 70.0)] {
+            let (a, b) = ((0, pos2(x, from)), (0, pos2(x, to)));
+            let there = p.between(a, b);
+            assert_eq!(p.between(b, a), there);
+            let [part] = &there.parts[..] else {
+                panic!("{there:?}");
+            };
+            assert!(part.page == 0 && part.lines.len() > 5, "{there:?}");
+            let is_left = |r: &Rect| r.center().x < 297.0;
+            assert!(part.lines.iter().all(|r| is_left(r) == (x < 297.0)));
+            let found = page.within(&part.lines);
+            assert_eq!(found, Some((there.text.clone(), part.before)));
+
+            // One place has no text, but it is somewhere in the text.
+            let at = pos2(x, from.min(to));
+            let none = p.between((0, at), (0, at));
+            assert_eq!((none.text.as_str(), none.parts.len()), ("", 1));
+            assert_eq!(none.parts[0].before, part.before);
+            assert_eq!(page.before(at), part.before);
+            assert!(none.parts[0].lines.is_empty());
+        }
+    }
+
+    /// It does not have to be on a page in view, nor on one page.
+    #[test]
+    fn text_is_taken_from_any_page() {
+        let mut p = Program::with("refs.pdf");
+        let id = p.shown.unwrap();
+        let last = p.reader.pages(id) - 1;
+        assert!(!p.tab().knows_page(last));
+        let (a, b) = ((last - 1, pos2(150.0, 300.0)), (last, pos2(150.0, 540.0)));
+        assert_eq!(p.reader.text_between(id, a, b), None);
+        let there = p.between(a, b);
+        let pages: Vec<usize> = there.parts.iter().map(|p| p.page).collect();
+        assert_eq!(pages, [last - 1, last]);
+        assert!(there.parts[0].before > 0 && there.parts[1].before == 0);
+        let nowhere = (last + 1, Pos2::ZERO);
+        assert_eq!(p.reader.text_between(id, a, nowhere), None);
+    }
+
+    /// A page without text has an empty one, which does not have to be waited
+    /// for.
+    #[test]
+    fn a_page_without_text_has_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("texpeek-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("scan.pdf");
+        std::fs::write(&file, crate::render::tests::squares(&[])).unwrap();
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        let id = p.reader.open(&file);
+        p.shown = Some(id);
+        let (a, b) = ((0, pos2(10.0, 10.0)), (0, pos2(150.0, 80.0)));
+        assert_eq!(p.reader.text_between(id, a, b), None, "it is not open");
+        p.until(|p| p.reader.pages(id) > 0);
+        let part = SelectedPart {
+            page: 0,
+            before: 0,
+            lines: Vec::new(),
+        };
+        let nothing = Selected {
+            text: String::new(),
+            parts: vec![part],
+        };
+        assert_eq!(p.between(a, b), nothing);
+        let page = mupdf::Document::open(file.to_str().unwrap())
+            .unwrap()
+            .load_page(0)
+            .unwrap();
+        let text = PageText::read(&page).unwrap();
+        assert_eq!(
+            (text.within(&[Rect::EVERYTHING]), text.before(a.1)),
+            (None, 0)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A program can go to a place before the file is open.

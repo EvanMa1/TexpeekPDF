@@ -277,7 +277,7 @@ pub struct Renderer {
 /// relative to the top left corner of the media box, unrotated; the page is
 /// shown from the top left corner of its crop box, rotated as the PDF says.
 /// That corner of the media box comes with it.
-fn sync_transform(page: Page, b: Rect) -> (PageTransform, (f32, f32)) {
+pub fn sync_transform(page: Page, b: Rect) -> (PageTransform, (f32, f32)) {
     let shift = PageTransform {
         e: -b.x0,
         f: -b.y0,
@@ -514,9 +514,7 @@ impl Renderer {
             .get(page as usize)
             .ok_or_else(|| format!("no page {}", page + 1))?;
         let p = self.doc.load_page(page as i32).map_err(|e| e.to_string())?;
-        Ok(PageContent {
-            lines: text_lines(&p, b)?,
-        })
+        page_content(&p, b)
     }
 
     /// The boxes of the lines and shapes on a page, `b` being that of the
@@ -660,6 +658,12 @@ impl Renderer {
 
 /// The text of page `p`, whose bounds are `b`, in reading order. Not what
 /// is cut off, by the edge of the page or around an included figure.
+/// The text of a page with bounds `b`.
+pub fn page_content(p: &Page, b: Rect) -> Result<PageContent, String> {
+    let lines = text_lines(p, b)?;
+    Ok(PageContent { lines })
+}
+
 fn text_lines(p: &Page, b: Rect) -> Result<Vec<Line>, String> {
     let text = p
         .to_text_page(TextPageFlags::CLIP)
