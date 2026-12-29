@@ -906,7 +906,7 @@ pub(crate) mod tests {
         Document::from_bytes(file_of(objects).as_bytes(), "application/pdf").unwrap()
     }
 
-    fn file_of(mut objects: Vec<(usize, String)>) -> String {
+    pub fn file_of(mut objects: Vec<(usize, String)>) -> String {
         objects.sort();
         let mut out = String::from("%PDF-1.7\n");
         let mut table = String::new();

@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use mupdf::device::NativeDevice;
-use mupdf::pdf::{PdfDocument, PdfPage};
+use mupdf::pdf::{AnnotationFlags, PdfDocument, PdfObject, PdfPage};
 use mupdf::text_page::{TextBlockType, TextCharFlags};
 use mupdf::{
     ColorParams, Colorspace, Device, DisplayList, Document, IRect, LineCap, LineJoin, Matrix,
@@ -221,8 +221,49 @@ pub struct RgbImage {
     pub pixels: Vec<u8>,
 }
 
+/// An annotation of a PDF, for a program that has to know its own.
+pub struct Annotation(PdfObject);
+
+impl Annotation {
+    /// Whether the PDF says anything of it under a key such as `Contents`.
+    pub fn has(&self, key: &str) -> bool {
+        matches!(self.0.get_dict(key), Ok(Some(_)))
+    }
+
+    /// What it says there, if that is a text, as under `NM`, or a name, as
+    /// under `Subtype`.
+    pub fn text(&self, key: &str) -> Option<String> {
+        let value = self.0.get_dict(key).ok()??;
+        if value.is_string().ok()? {
+            return value.as_string().ok();
+        }
+        let name = value.is_name().ok()?.then(|| value.as_name().ok())??;
+        Some(String::from_utf8_lossy(&name).into_owned())
+    }
+}
+
+/// Says whether an annotation is one that is not to be drawn.
+pub type IsHidden = fn(&Annotation) -> bool;
+
+/// Marks those annotations of a page as hidden, in memory and not in the file.
+/// Where that fails, the page is drawn as it is.
+fn hide(page: &Page, is_hidden: IsHidden) {
+    let Ok(page) = PdfPage::try_from(page.clone()) else {
+        return;
+    };
+    for mut annotation in page.annotations() {
+        if is_hidden(&Annotation(annotation.object()))
+            && let Ok(flags) = annotation.flags()
+        {
+            let _ = annotation.set_flags(flags | AnnotationFlags::IS_HIDDEN);
+        }
+    }
+}
+
 pub struct Renderer {
     doc: Document,
+    /// Which annotations are left out of the pages, if any are.
+    hidden: Option<IsHidden>,
     /// Page bounds in points; `x0`/`y0` is usually 0 but not always.
     bounds: Vec<Rect>,
     sync: Vec<PageTransform>,
@@ -302,6 +343,7 @@ impl Renderer {
         }
         Ok(Renderer {
             doc,
+            hidden: None,
             bounds,
             sync,
             corners,
@@ -365,6 +407,9 @@ impl Renderer {
             }
         } else {
             let p = self.doc.load_page(page as i32).map_err(|e| e.to_string())?;
+            if let Some(is_hidden) = self.hidden {
+                hide(&p, is_hidden);
+            }
             let list = p.to_display_list(true).map_err(|e| e.to_string())?;
             self.lists.insert(page, list);
             while self.lru.len() >= DISPLAY_LIST_CACHE {
@@ -727,6 +772,9 @@ pub enum Request {
     /// Load document `doc` from its file again now, even if the file looks
     /// unchanged or incomplete.
     Reload { doc: u64 },
+    /// Which annotations are left out of the pages, from now on and in any
+    /// document. What was drawn already stays until the next `Reload`.
+    Hide(Option<IsHidden>),
     /// The tiles the GUI wants, most important first. Replaces any earlier
     /// list. `received` lists tiles the GUI got since its last `Want`.
     Want {
@@ -884,6 +932,7 @@ impl Drop for Worker {
 struct WorkerState {
     /// The current document and its number.
     current: Option<(u64, Renderer)>,
+    hidden: Option<IsHidden>,
     queue: VecDeque<TileKey>,
     /// Tiles sent to the GUI that it has not confirmed yet. They are left out
     /// of new `Want` lists that were computed before the tile arrived.
@@ -989,7 +1038,8 @@ impl WorkerState {
         self.index = None;
         self.contents.clear();
         self.search = None;
-        self.current = Some((doc, renderer));
+        let hidden = self.hidden;
+        self.current = Some((doc, Renderer { hidden, ..renderer }));
         self.pending = None;
         let digest = watch::tail_digest(bytes);
         let _ = self.files.send(Command::Watch {
@@ -1010,6 +1060,7 @@ fn worker_main(
 ) {
     let mut st = WorkerState {
         current: None,
+        hidden: None,
         queue: VecDeque::new(),
         unconfirmed: HashSet::new(),
         failed: HashSet::new(),
@@ -1227,6 +1278,12 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
                 let _ = st.files.send(Command::Reload { doc });
             }
         }
+        Request::Hide(which) => {
+            st.hidden = which;
+            if let Some((_, renderer)) = &mut st.current {
+                renderer.hidden = which;
+            }
+        }
         Request::Want {
             doc,
             keys,
@@ -1345,6 +1402,90 @@ pub mod tests {
             ty,
             dark: None,
         }
+    }
+
+    /// A PDF of one page, 200 by 100, with squares on it: these annotations,
+    /// each with what else is said of it, where it begins and its color.
+    pub fn squares(annotations: &[(&str, u32, &str)]) -> Vec<u8> {
+        let count = annotations.len();
+        let kids: String = (0..count).map(|i| format!("{} 0 R ", 10 + 2 * i)).collect();
+        let page = format!("<</Type/Page/Parent 2 0 R/Annots[{kids}]>>");
+        let mut objects = vec![
+            (1, "<</Type/Catalog/Pages 2 0 R>>".to_string()),
+            (
+                2,
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 200 100]>>".to_string(),
+            ),
+            (3, page),
+        ];
+        for (i, (more, x, color)) in annotations.iter().enumerate() {
+            let n = 10 + 2 * i;
+            let place = format!("/Rect[{x} 10 {} 30]/AP<</N {} 0 R>>", x + 20, n + 1);
+            objects.push((
+                n,
+                format!("<</Type/Annot/Subtype/Square/F 4{place}{more}>>"),
+            ));
+            let ink = format!("{color} rg 0 0 20 20 re f");
+            let form = "/Type/XObject/Subtype/Form/BBox[0 0 20 20]";
+            let stream = format!("<<{form}/Length {}>>stream\n{ink}\nendstream", ink.len());
+            objects.push((n + 1, stream));
+        }
+        crate::outline::tests::file_of(objects).into_bytes()
+    }
+
+    pub const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+
+    fn has(img: &RgbImage, color: [u8; 3]) -> bool {
+        img.pixels.as_chunks().0.contains(&color)
+    }
+
+    /// Those of a program are not drawn if it says so. Nothing else changes.
+    #[test]
+    fn annotations_are_left_out() {
+        let mine = ("/NM(mine-1)/Mine:Key(A)", 10, "1 0 0");
+        let other = ("/NM(other)", 60, "0 0 1");
+        let nameless = ("", 110, "0 0 1");
+        let draw = |all: &[(&str, u32, &str)], hidden: Option<IsHidden>| {
+            let mut r = Renderer::open_bytes(&squares(all)).unwrap();
+            r.hidden = hidden;
+            r.render(key(0, 1.0, 0, 0)).unwrap()
+        };
+        let all = draw(&[mine, other, nameless], None);
+        assert!(has(&all, RED) && has(&all, BLUE));
+        let rest = draw(&[other, nameless], None);
+        assert!(!has(&rest, RED) && has(&rest, BLUE));
+
+        let is_mine = |a: &Annotation| a.text("NM").is_some_and(|n| n.starts_with("mine-"));
+        assert_eq!(
+            draw(&[mine, other, nameless], Some(is_mine)).pixels,
+            rest.pixels
+        );
+        let is_a = |a: &Annotation| a.text("Mine:Key").as_deref() == Some("A");
+        // What is there, but no text, is not read as one.
+        let no_text = |a: &Annotation| a.has("Rect") && a.text("Rect").is_none();
+        assert!(!has(&draw(&[mine], Some(is_a)), RED));
+        assert!(!has(&draw(&[mine], Some(no_text)), RED));
+        assert!(has(
+            &draw(
+                &[mine],
+                Some(|a| a.text("Subtype").as_deref() != Some("Square"))
+            ),
+            RED
+        ));
+        let has_key = |a: &Annotation| a.has("Mine:Key");
+        assert_eq!(
+            draw(&[mine, other, nameless], Some(has_key)).pixels,
+            rest.pixels
+        );
+        assert_eq!(
+            draw(&[mine, other, nameless], Some(|_| false)).pixels,
+            all.pixels
+        );
+        assert_eq!(
+            draw(&[mine, other, nameless], Some(|_| true)).pixels,
+            draw(&[], None).pixels
+        );
     }
 
     fn ink(img: &RgbImage) -> usize {

@@ -412,6 +412,8 @@ pub struct Tab {
     /// The outline entry last clicked, and the scroll offset it led to:
     /// it stays highlighted until the view moves.
     picked: Option<(usize, Option<Vec2>)>,
+    /// Some annotations are left out of the pages: see [`Tab::hide`].
+    hides: bool,
     /// The page whose right column was gone to, for as long as it is read.
     right_on: Option<usize>,
     /// The links and the text of pages of `doc`, as far as they are known,
@@ -504,6 +506,7 @@ impl Tab {
             noted_at: Instant::now(),
             sidebar: outline::Sidebar::default(),
             picked: None,
+            hides: false,
             right_on: None,
             links: HashMap::new(),
             pages: HashMap::new(),

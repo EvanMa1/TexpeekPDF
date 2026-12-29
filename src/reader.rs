@@ -55,6 +55,7 @@ use crate::app::{self, Outcome, Shared};
 pub use crate::chrome::Chrome;
 use crate::editor::Editor;
 pub use crate::layout::Anchor;
+pub use crate::render::{Annotation, IsHidden};
 use crate::state::{self, Position, Settings, Store};
 use crate::synctex::Answer;
 pub use crate::tab::overlay::{OnPage, OnPages, Overlay, Selected, SelectedPart, Space};
@@ -224,6 +225,19 @@ impl Reader {
     /// Why it could not be opened, if it could not.
     pub fn error(&self, id: DocId) -> Option<&str> {
         self.tab(id)?.failure()
+    }
+
+    /// Leaves annotations that are in the PDF out of its pages, as those that
+    /// the program draws itself: the ones of which `which` says so. The file
+    /// stays as it is. The function is to be the same for as long as there is
+    /// one, and is called on another thread.
+    ///
+    /// Best call it right after [`Reader::open`]: once the PDF is open, the
+    /// file is read again for this.
+    pub fn hide_annotations(&mut self, id: DocId, which: Option<IsHidden>) {
+        if let Some(tab) = at(&self.docs, id) {
+            self.docs[tab].hide(which);
+        }
     }
 
     /// Goes to a page, or to a rectangle on it as the PDF has it (see
@@ -430,6 +444,8 @@ mod tests {
         presses: usize,
         /// Whether egui wants another frame at once.
         goes_on: bool,
+        /// The pictures of the pages that came with the last frames.
+        pictures: Vec<egui::ImageData>,
         /// What it has on the pages, if anything.
         note: Option<Note>,
         shapes: Vec<egui::epaint::ClippedShape>,
@@ -520,6 +536,7 @@ mod tests {
                 button: 0.0,
                 presses: 0,
                 goes_on: false,
+                pictures: Vec::new(),
                 note: None,
                 shapes: Vec::new(),
             }
@@ -591,6 +608,9 @@ mod tests {
                     });
                 }
             });
+            for (_, deltas) in out.textures_delta.set.drain() {
+                self.pictures.extend(deltas.into_iter().map(|d| d.image));
+            }
             out.textures_delta.clear();
             let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             self.goes_on = next.is_zero();
@@ -957,6 +977,44 @@ mod tests {
             assert!(counts.is_sorted() && counts[0] <= 2, "{counts:?}");
             assert_eq!(counts.last(), Some(&10));
         }
+    }
+
+    /// The program draws some annotations itself: the pages come without them,
+    /// if it says so before they are drawn or after.
+    #[test]
+    fn annotations_are_left_to_the_program() {
+        const RED: egui::Color32 = egui::Color32::from_rgb(255, 0, 0);
+        let mine = ("/NM(mine-1)", 10, "1 0 0");
+        let dir = std::env::temp_dir().join(format!("texpeek-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("squares.pdf");
+        std::fs::write(&file, crate::render::tests::squares(&[mine])).unwrap();
+        let is_mine: IsHidden = |a| a.text("NM").as_deref() == Some("mine-1");
+
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        let id = p.reader.open(&file);
+        p.reader.hide_annotations(id, Some(is_mine));
+        p.shown = Some(id);
+        // Drawn, and with what came of it: whether there was something red.
+        let red = |p: &mut Program| {
+            p.pictures.clear();
+            p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits() && !p.pictures.is_empty());
+            let is_red = |image: &egui::ImageData| match image {
+                egui::ImageData::Color(image) => image.pixels().contains(&RED),
+            };
+            p.pictures.iter().any(is_red)
+        };
+        assert!(!red(&mut p));
+        let version: Vec<u64> = p.tab().docs().collect();
+        // The same once more changes nothing.
+        p.reader.hide_annotations(id, Some(is_mine));
+        p.frame(Vec::new());
+        assert_eq!(p.tab().docs().collect::<Vec<_>>(), version);
+        p.reader.hide_annotations(id, None);
+        assert!(red(&mut p));
+        p.reader.hide_annotations(id, Some(is_mine));
+        assert!(!red(&mut p));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// In two columns, the outline marks what is read in the left one until it

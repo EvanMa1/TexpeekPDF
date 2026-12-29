@@ -3,6 +3,7 @@
 //! own windows have none.
 
 use super::*;
+use crate::render::IsHidden;
 
 /// What a program has on the pages of a PDF. Places on a page are in points
 /// from its top left corner, as it is shown; those in the PDF itself, as of its
@@ -214,6 +215,19 @@ impl Tab {
             }
         }
         self.is_taken
+    }
+
+    /// Leaves annotations out of the pages, those of which this says so.
+    pub fn hide(&mut self, which: Option<IsHidden>) {
+        if self.hides == which.is_some() {
+            return;
+        }
+        self.hides = which.is_some();
+        self.worker.send(Request::Hide(which));
+        // Pages that were drawn, or are being drawn, are drawn anew.
+        if let Some(doc) = &self.doc {
+            self.worker.send(Request::Reload { doc: doc.id });
+        }
     }
 
     pub fn space(&self, page: usize) -> Option<Space> {
