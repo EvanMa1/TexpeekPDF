@@ -140,6 +140,13 @@ impl Reader {
         self.sh.has_sidebar = has_one;
     }
 
+    /// Leaves this much free at the start of the toolbar, which is 8 points in
+    /// from the left, for buttons of the program, such as one for the outline.
+    /// They are drawn after [`Reader::ui`], over it.
+    pub fn set_bar_start(&mut self, width: f32) {
+        self.sh.bar_start = width;
+    }
+
     /// How much memory the pictures of the pages may take, in bytes, of all
     /// PDFs together. Those not seen for longest go first, but never one that
     /// is on screen.
@@ -415,6 +422,10 @@ mod tests {
         /// It has the outline in a column of its own on the right, drawn
         /// before the pages or after them.
         outline: Option<Turn>,
+        /// How wide its own button at the start of the toolbar is, if it has
+        /// one, and how often that was pressed.
+        button: f32,
+        presses: usize,
         /// Whether egui wants another frame at once.
         goes_on: bool,
         /// What it has on the pages, if anything.
@@ -503,6 +514,8 @@ mod tests {
                 types: false,
                 has_dialog: false,
                 outline: None,
+                button: 0.0,
+                presses: 0,
                 goes_on: false,
                 note: None,
                 shapes: Vec::new(),
@@ -555,6 +568,12 @@ mod tests {
                     }
                     (Some(id), None) => self.reader.ui(id, &mut pages),
                     (None, _) => {}
+                }
+                if self.button > 0.0 {
+                    let at = pages.max_rect().min + vec2(8.0, 6.0);
+                    let rect = Rect::from_min_size(at, vec2(self.button, 28.0));
+                    let button = pages.put(rect, egui::Button::new("mine"));
+                    self.presses += usize::from(button.clicked());
                 }
                 if let (Some(Turn::After), Some(id)) = (self.outline, self.shown) {
                     self.reader.outline_ui(id, &mut column);
@@ -850,6 +869,43 @@ mod tests {
             p.frame(Vec::new());
             assert!(COLUMN.contains_rect(p.text_rect(Words::ENGLISH.no_outline).unwrap()));
         }
+    }
+
+    /// The toolbar begins after a button of the program, which gets the clicks
+    /// there.
+    #[test]
+    fn the_program_has_a_button_in_the_toolbar() {
+        let mut p = Program::with("outline.pdf");
+        let id = p.shown.unwrap();
+        p.reader.set_sidebar(false);
+        p.reader.go_to(id, 3, None);
+        p.frame(Vec::new());
+        p.rest();
+        let there = p.place();
+        let first = p.on_pages(Vec2::ZERO).x + 8.0;
+        let number = p.text_rect("/ 5").unwrap();
+
+        // What was the button to go back is the program's now, and that one is
+        // beside it. The page number stays where it is.
+        p.button = 32.0;
+        p.reader.set_bar_start(p.button);
+        p.frame(Vec::new());
+        assert_eq!(p.text_rect("/ 5").unwrap(), number);
+        p.click(pos2(first + 14.0, 20.0));
+        p.rest();
+        assert_eq!((p.presses, p.place()), (1, there));
+        p.click(pos2(first + p.button + 14.0, 20.0));
+        p.rest();
+        assert_eq!((p.presses, p.place()), (1, Vec2::ZERO));
+
+        // With no room in the middle, the page number makes way.
+        p.outline = Some(Turn::Before);
+        p.button = 200.0;
+        p.reader.set_bar_start(p.button);
+        p.frame(Vec::new());
+        p.rest();
+        let first = COLUMN.left() - p.tab().view_size().x + 8.0;
+        assert!(p.text_rect("/ 5").unwrap().left() > first + p.button);
     }
 
     /// In two columns, the outline marks what is read in the left one until it

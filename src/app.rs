@@ -110,6 +110,8 @@ pub struct Shared {
     /// The outline can be shown beside the pages. Another program may show it
     /// in a place of its own.
     pub has_sidebar: bool,
+    /// What is left free at the start of the toolbar, for another program.
+    pub bar_start: f32,
     pub asked: Vec<Action>,
     /// Escape and the arrows are for a menu that is open or for what has
     /// the keyboard, not for the pages.
@@ -278,6 +280,7 @@ impl Shared {
             no_zoom: false,
             opens: true,
             has_sidebar: true,
+            bar_start: 0.0,
             asked: Vec::new(),
             keys_taken: false,
         };

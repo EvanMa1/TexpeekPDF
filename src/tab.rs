@@ -1995,6 +1995,9 @@ impl Tab {
         let across = |layout: egui::Layout| egui::UiBuilder::new().max_rect(bar).layout(layout);
 
         let left = &mut ui.new_child(across(egui::Layout::left_to_right(egui::Align::Center)));
+        if sh.bar_start > 0.0 {
+            left.add_space(sh.bar_start);
+        }
         if sh.has_sidebar
             && count.is_some()
             && IconButton::new(chrome, Icon::Sidebar, sh.words.show_outline)
