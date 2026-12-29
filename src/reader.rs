@@ -86,6 +86,8 @@ pub struct Reader {
     focused: bool,
     /// In the last frame, something was open over the pages.
     covered: bool,
+    /// In the last frame, the pointer was on something that lay over them.
+    was_above: bool,
     /// Of what is around the pages, in a light window and in a dark one.
     colors: [Chrome; 2],
 }
@@ -114,6 +116,7 @@ impl Reader {
             wheel_was_before: false,
             focused: false,
             covered: false,
+            was_above: false,
             colors: [false, true].map(|dark| *Chrome::of(dark)),
         }
     }
@@ -393,9 +396,16 @@ impl Reader {
         // egui has taken the keyboard from what had it by now, if Escape was
         // pressed: what counts is the frame before.
         sh.keys_taken = self.focused || behind || egui::Popup::is_any_open(ctx);
-        self.wheel_was_before |= tab.left_card(ctx);
+        // What lies over them, as a card of the program's, has the wheel to
+        // itself.
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let above = pointer
+            .and_then(|p| ctx.layer_id_at(p))
+            .is_some_and(|layer| layer != ui.layer_id());
+        let left = std::mem::replace(&mut self.was_above, above) && !above;
+        self.wheel_was_before |= tab.left_card(ctx) || left;
         app::ignore_old_wheel(&mut self.wheel_was_before, ctx);
-        sh.no_zoom = self.wheel_was_before || behind;
+        sh.no_zoom = self.wheel_was_before || behind || above;
         sh.loading = tab.loading.is_some();
         if !behind {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
@@ -407,7 +417,7 @@ impl Reader {
         tab.ui(sh, ui, chrome, overlay);
 
         self.focused = ctx.memory(|m| m.focused().is_some());
-        self.covered = behind || egui::Popup::is_any_open(ctx);
+        self.covered = behind || above || egui::Popup::is_any_open(ctx);
         sh.cache.evict(&[sh.frame]);
         if let Some(wait) = tab.note_position(sh, false) {
             sh.repaint_after(wait);
@@ -471,6 +481,10 @@ mod tests {
         text: String,
         types: bool,
         has_dialog: bool,
+        /// A card over the pages, with more in it than there is room for.
+        card: Option<Rect>,
+        /// How far it is scrolled.
+        card_at: f32,
         /// It has the outline in a column of its own on the right, drawn
         /// before the pages or after them.
         outline: Option<Turn>,
@@ -579,6 +593,8 @@ mod tests {
                 text: String::new(),
                 types: false,
                 has_dialog: false,
+                card: None,
+                card_at: 0.0,
                 outline: None,
                 most: f32::INFINITY,
                 button: 0.0,
@@ -652,6 +668,15 @@ mod tests {
                 }
                 if let (Some(Turn::After), Some(id)) = (self.outline, self.shown) {
                     self.reader.outline_ui(id, &mut column);
+                }
+                if let Some(card) = self.card {
+                    let area = egui::Area::new(egui::Id::unique("card"));
+                    area.fixed_pos(card.min).show(ui.ctx(), |ui| {
+                        ui.set_max_size(card.size());
+                        let all = egui::ScrollArea::vertical().auto_shrink(false);
+                        let all = all.show(ui, |ui| ui.allocate_space(vec2(10.0, 500.0)));
+                        self.card_at = all.state.clamped_offset().y;
+                    });
                 }
                 if self.has_dialog {
                     egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
@@ -988,6 +1013,56 @@ mod tests {
         p.frame(Vec::new());
         p.key(Modifiers::NONE, Key::End);
         assert!(p.place().y > 0.0);
+    }
+
+    /// The wheel over a card of the program's is for the card alone: with Ctrl,
+    /// and when the pointer leaves it before the turn is over, too.
+    #[test]
+    fn the_wheel_is_for_what_is_above() {
+        let mut p = Program::with("outline.pdf");
+        let card = Rect::from_min_size(p.on_pages(vec2(100.0, 100.0)), vec2(200.0, 100.0));
+        p.card = Some(card);
+        p.frame(Vec::new());
+        p.frame(Vec::new());
+        let turn = |p: &mut Program, at: Pos2, lines: f32, modifiers| {
+            p.frame(vec![Event::PointerMoved(at)]);
+            p.frame(vec![Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: egui::TouchPhase::Move,
+                modifiers,
+            }]);
+        };
+        let state = |p: &Program| (p.place(), p.tab().fixed_zoom());
+        let before = state(&p);
+        turn(&mut p, card.center(), -1.0, Modifiers::NONE);
+        p.rest();
+        assert!(p.card_at > 0.0);
+        // It is scrolled to its end, and then past it.
+        for _ in 0..20 {
+            turn(&mut p, card.center(), -3.0, Modifiers::NONE);
+        }
+        p.rest();
+        assert_eq!((p.card_at, state(&p)), (400.0, before));
+        for lines in [2.0, -2.0] {
+            turn(&mut p, card.center(), lines, Modifiers::COMMAND);
+            p.rest();
+            assert_eq!(state(&p), before);
+        }
+        let beside = card.right_center() + vec2(40.0, 0.0);
+        turn(&mut p, card.center(), -3.0, Modifiers::NONE);
+        p.frame(vec![Event::PointerMoved(beside)]);
+        p.rest();
+        assert_eq!(state(&p), before);
+
+        // Beside it, it is for the pages.
+        turn(&mut p, beside, -3.0, Modifiers::NONE);
+        p.rest();
+        assert!(p.place().y > before.0.y);
+        turn(&mut p, beside, 2.0, Modifiers::COMMAND);
+        p.rest();
+        assert_ne!(p.tab().fixed_zoom(), before.1);
     }
 
     /// A double click never asks for an editor.
