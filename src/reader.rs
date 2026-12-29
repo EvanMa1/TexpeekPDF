@@ -1638,11 +1638,10 @@ mod tests {
             parts: vec![part],
         };
         assert_eq!(p.between(a, b), nothing);
-        let page = mupdf::Document::open(file.to_str().unwrap())
-            .unwrap()
-            .load_page(0)
-            .unwrap();
-        let text = PageText::read(&page).unwrap();
+        // From memory: on Windows, a file that is open cannot be deleted.
+        let bytes = std::fs::read(&file).unwrap();
+        let there = mupdf::Document::from_bytes(&bytes, "application/pdf").unwrap();
+        let text = PageText::read(&there.load_page(0).unwrap()).unwrap();
         assert_eq!(
             (text.within(&[Rect::EVERYTHING]), text.before(a.1)),
             (None, 0)
