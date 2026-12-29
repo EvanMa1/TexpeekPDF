@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
 use mupdf::device::NativeDevice;
 use mupdf::pdf::{PdfDocument, PdfPage};
@@ -28,6 +29,7 @@ use crate::layout::PageSize;
 use crate::mention::{self, Index, Marks, Mention, Place};
 use crate::outline;
 use crate::paper::LIGHT_INK;
+use crate::platform;
 use crate::refer;
 use crate::synctex::PageTransform;
 use crate::text::{self, Glyph, Line, Link, LinkTo, PageContent};
@@ -38,6 +40,9 @@ use crate::watch::{self, Command, Loaded, Purpose, Stamp};
 /// drawing commands so that re-rendering it at another zoom or for another
 /// tile skips parsing the page again.
 const DISPLAY_LIST_CACHE: usize = 32;
+
+/// How long there is nothing to draw until memory is given back: see [`rest`].
+const REST: Duration = Duration::from_secs(3);
 /// At most this many glyphs and links of a page are read: a broken PDF can
 /// have any number.
 const MAX_GLYPHS: usize = 200_000;
@@ -1026,9 +1031,16 @@ fn worker_main(
             && st.contents.is_empty()
             && st.search.is_none();
         if idle {
-            match rx.recv() {
-                Ok(Request::Quit) | Err(_) => return,
-                Ok(req) => handle_request(&mut st, req, &tx, &home),
+            let next = match rx.recv_timeout(REST) {
+                Err(RecvTimeoutError::Timeout) => {
+                    rest();
+                    rx.recv().ok()
+                }
+                next => next.ok(),
+            };
+            match next {
+                Some(Request::Quit) | None => return,
+                Some(req) => handle_request(&mut st, req, &tx, &home),
             }
         }
         // Apply every queued request before rendering, so stale work is skipped.
@@ -1099,6 +1111,25 @@ fn worker_main(
             }
         }
     }
+}
+
+/// Gives back memory that is only of use while pages are being drawn.
+///
+/// MuPDF keeps the images on the pages, decoded, for the next time: of all
+/// documents together up to 256 MB, which some ten pages of a scanned book
+/// fill. Those not used for longest go until a quarter of that is left. The
+/// images in view may be among them, and would have to be decoded again for
+/// every tile if this was done while tiles are drawn.
+fn rest() {
+    const PERCENT: u32 = 25;
+    // SAFETY: a `Context` is the pointer to that of this thread and nothing
+    // else. If it becomes more than that, this does not compile. The store
+    // has a lock of its own.
+    unsafe {
+        let ctx: *mut mupdf_sys::fz_context = std::mem::transmute(mupdf::Context::get());
+        mupdf_sys::fz_shrink_store(ctx, PERCENT);
+    }
+    platform::give_back_memory();
 }
 
 /// Sends the text of the page asked for last. Returns false if the GUI is
@@ -2404,5 +2435,18 @@ pub mod tests {
             panic!("the first is in the document");
         };
         text(to.page, r.refer(to, &links[0].name, "").unwrap().around)
+    }
+
+    #[test]
+    fn pages_are_the_same_after_a_rest() {
+        let mut r = sample();
+        let tile = key(1, 1.5, 0, 0);
+        let before = r.render(tile).unwrap();
+        rest();
+        assert_eq!(r.render(tile).unwrap().pixels, before.pixels);
+        // The page itself is read again as well.
+        r.lists.clear();
+        r.lru.clear();
+        assert_eq!(r.render(tile).unwrap().pixels, before.pixels);
     }
 }

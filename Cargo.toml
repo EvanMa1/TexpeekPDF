@@ -16,6 +16,8 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "defa
 egui = { version = "0.38", default-features = false }
 flate2 = "1"
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"] }
+# What mupdf is built on: for one function that it does not pass on.
+mupdf-sys = { version = "0.8", default-features = false }
 rfd = "0.18"
 unicode-normalization = "0.1.26"
 

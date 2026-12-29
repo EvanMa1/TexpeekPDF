@@ -18,6 +18,16 @@ pub fn full_path(path: &Path) -> PathBuf {
     abs
 }
 
+/// Hands memory that was freed back to the system. The C library of Linux
+/// keeps much of it, for each thread; Windows has back what is large at once.
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it only looks through what is free, and may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// What the system knows a window by. There is something to do with it on
 /// Windows only.
 #[cfg(windows)]
