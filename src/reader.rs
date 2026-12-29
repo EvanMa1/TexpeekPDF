@@ -55,6 +55,7 @@ use crate::app::{self, Outcome, Shared};
 pub use crate::chrome::Chrome;
 use crate::editor::Editor;
 pub use crate::layout::Anchor;
+pub use crate::paper::Look;
 pub use crate::render::{Annotation, IsHidden};
 use crate::state::{self, Position, Settings, Store};
 use crate::synctex::Answer;
@@ -272,16 +273,28 @@ impl Reader {
         self.docs[tab].text_between(from, to)
     }
 
-    /// Asks for a picture of a part of a page, `scale` pixels a point: in the
-    /// colors of the PDF, whatever the pages are shown in, and without what the
-    /// program has on them. The pages in view are drawn first. A part that is
-    /// too large for one picture has fewer pixels.
+    /// The colors that the pages are shown in. The user chooses them in a menu.
+    pub fn look(&self, id: DocId) -> Option<Look> {
+        Some(self.docs[at(&self.docs, id)?].look())
+    }
+
+    /// Asks for a picture of a part of a page, `scale` pixels a point, without
+    /// what the program has on it. `look`: that of [`Reader::look`], or
+    /// [`Look::WHITE`] for the colors of the PDF. The pages in view are drawn
+    /// first. A part that is too large for one picture has fewer pixels.
     ///
     /// The picture comes with [`Reader::pictures`], under the number that this
     /// returns; None if the PDF is not open yet.
-    pub fn ask_picture(&mut self, id: DocId, page: usize, part: Rect, scale: f32) -> Option<u64> {
+    pub fn ask_picture(
+        &mut self,
+        id: DocId,
+        page: usize,
+        part: Rect,
+        scale: f32,
+        look: Look,
+    ) -> Option<u64> {
         let tab = at(&self.docs, id)?;
-        self.docs[tab].ask_picture(page, part, scale)
+        self.docs[tab].ask_picture(page, part, scale, look)
     }
 
     /// The pictures that have come since this was last called; None for one
@@ -1774,15 +1787,14 @@ mod tests {
     }
 
     /// The program gets pictures of parts of pages, also of those that are not
-    /// in view. They are not dark when the pages are, and take no room from
-    /// the pages.
+    /// in view, in the colors it asks for. They take no room from the pages.
     #[test]
     fn the_program_gets_pictures_of_the_pages() {
         let mut p = Program::new((Store::in_memory(), Settings::default()));
         let id = p.reader.open(&fixture("refs.pdf"));
         let part = Rect::from_min_size(pos2(80.0, 80.0), vec2(200.0, 100.0));
         assert_eq!(
-            p.reader.ask_picture(id, 0, part, 1.0),
+            p.reader.ask_picture(id, 0, part, 1.0, Look::WHITE),
             None,
             "it is not open"
         );
@@ -1790,10 +1802,18 @@ mod tests {
         p.until(|p| p.reader.pages(id) > 0);
         p.reader.sh.settings.paper = crate::paper::Paper::Night;
         p.until(|p| !p.tab().waits());
-        let before = p.reader.sh.cache.bytes();
+        let (night, before) = (p.reader.look(id).unwrap(), p.reader.sh.cache.bytes());
+        assert!(night.dark);
         let last = p.reader.pages(id) - 1;
-        let asked = [(0, 1.0), (last, 2.0), (last + 1, 1.0)];
-        let asked = asked.map(|(page, scale)| p.reader.ask_picture(id, page, part, scale).unwrap());
+        let asked = [
+            (0, 1.0, night),
+            (last, 2.0, Look::WHITE),
+            (last + 1, 1.0, night),
+        ];
+        let asked = asked.map(|(page, scale, look)| {
+            let number = p.reader.ask_picture(id, page, part, scale, look);
+            number.unwrap()
+        });
         p.until(|p| p.tab().pictures.len() == 3);
         let there = p.reader.pictures(id);
         assert_eq!(there.iter().map(|(n, _)| *n).collect::<Vec<_>>(), asked);
@@ -1804,13 +1824,12 @@ mod tests {
             sizes.collect::<Vec<_>>(),
             [Some([200, 100]), Some([400, 200]), None]
         );
-        for (_, picture) in there.iter().take(2) {
+        for ((_, picture), look) in there.iter().zip([night, Look::WHITE]) {
             let pixels = picture.as_ref().unwrap().pixels();
-            let white = pixels
-                .iter()
-                .filter(|&&c| c == egui::Color32::WHITE)
-                .count();
-            assert!(white > pixels.len() / 2 && white < pixels.len());
+            let [r, g, b] = look.paper;
+            let paper = egui::Color32::from_rgb(r, g, b);
+            let empty = pixels.iter().filter(|&&c| c == paper).count();
+            assert!(empty > pixels.len() / 2 && empty < pixels.len());
         }
         assert_eq!(p.reader.sh.cache.bytes(), before);
         assert!(p.reader.pictures(id).is_empty());

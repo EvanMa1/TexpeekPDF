@@ -314,9 +314,14 @@ impl Tab {
         Some(self.labels.as_ref()?.1.get(page)?)
     }
 
+    /// The colors of the pages.
+    pub fn look(&self) -> Look {
+        self.pages_look
+    }
+
     /// Asks for a picture of a part of a page, which comes in `pictures`
     /// under this number.
-    pub fn ask_picture(&mut self, page: usize, part: Rect, scale: f32) -> Option<u64> {
+    pub fn ask_picture(&mut self, page: usize, part: Rect, scale: f32, look: Look) -> Option<u64> {
         self.doc.as_ref()?;
         self.pictures_asked += 1;
         let id = self.pictures_asked;
@@ -325,6 +330,7 @@ impl Tab {
             page: page as u32,
             part,
             scale,
+            look,
         });
         Some(id)
     }

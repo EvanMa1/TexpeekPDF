@@ -72,7 +72,7 @@ impl Paper {
     /// How pages of this color are drawn, `custom` being the user's own.
     pub fn look(self, custom: [u8; 3]) -> Look {
         match self {
-            Paper::White => Look::light([255, 255, 255]),
+            Paper::White => Look::WHITE,
             Paper::Green => Look::light(GREEN),
             Paper::Sepia => Look::light(SEPIA),
             Paper::Night => Look {
@@ -93,6 +93,12 @@ pub struct Look {
 }
 
 impl Look {
+    /// That of the PDF itself.
+    pub const WHITE: Look = Look {
+        paper: [255, 255, 255],
+        dark: false,
+    };
+
     fn light(paper: [u8; 3]) -> Look {
         Look { paper, dark: false }
     }
@@ -115,12 +121,12 @@ impl Look {
     /// The paper color tiles of this look are rendered on, for a
     /// [`TileKey`](crate::tiles::TileKey): None for light looks, whose
     /// tiles are rendered on white and tinted when drawn.
-    pub fn rendered_dark(self) -> Option<[u8; 3]> {
+    pub(crate) fn rendered_dark(self) -> Option<[u8; 3]> {
         self.dark.then_some(self.paper)
     }
 
     /// The color white-paper tiles are multiplied by when drawn.
-    pub fn tint(self) -> [u8; 3] {
+    pub(crate) fn tint(self) -> [u8; 3] {
         if self.dark {
             [255, 255, 255]
         } else {
@@ -130,13 +136,13 @@ impl Look {
 
     /// The color white-paper tiles are multiplied by where they are gone
     /// over with a felt pen of this color.
-    pub fn tinted(self, color: [u8; 3]) -> [u8; 3] {
+    pub(crate) fn tinted(self, color: [u8; 3]) -> [u8; 3] {
         let tint = self.tint();
         [0, 1, 2].map(|i| (color[i] as u32 * tint[i] as u32 / 255) as u8)
     }
 
     /// What black ink becomes.
-    pub fn ink(self) -> [u8; 3] {
+    pub(crate) fn ink(self) -> [u8; 3] {
         if self.dark {
             LIGHT_INK
         } else {

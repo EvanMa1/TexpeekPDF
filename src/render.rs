@@ -28,7 +28,7 @@ use crate::home::Home;
 use crate::layout::PageSize;
 use crate::mention::{self, Index, Marks, Mention, Place};
 use crate::outline;
-use crate::paper::LIGHT_INK;
+use crate::paper::{LIGHT_INK, Look};
 use crate::platform;
 use crate::refer;
 use crate::synctex::PageTransform;
@@ -457,7 +457,13 @@ impl Renderer {
 
     /// Draws a part of a page, in points from its top left corner, with
     /// `scale` pixels a point, or fewer if it would be too large.
-    pub fn picture(&mut self, page: u32, part: egui::Rect, scale: f32) -> Result<RgbImage, String> {
+    pub fn picture(
+        &mut self,
+        page: u32,
+        part: egui::Rect,
+        scale: f32,
+        look: Look,
+    ) -> Result<RgbImage, String> {
         let b = *self
             .bounds
             .get(page as usize)
@@ -477,7 +483,13 @@ impl Renderer {
             x1: ((on_page.max.x * scale).ceil() as i32).min(w),
             y1: ((on_page.max.y * scale).ceil() as i32).min(h),
         };
-        self.draw(page, b, scale, r, None)
+        let mut picture = self.draw(page, b, scale, r, look.rendered_dark())?;
+        if look.tint() != Look::WHITE.paper {
+            // Tiles get this only on screen.
+            let pixels = picture.pixels.as_chunks_mut::<3>().0;
+            pixels.iter_mut().for_each(|p| *p = look.tinted(*p));
+        }
+        Ok(picture)
     }
 
     /// Renders pixels `r` of page `page`, whose bounds are `b`, at `scale`.
@@ -815,6 +827,7 @@ pub enum Request {
         page: u32,
         part: egui::Rect,
         scale: f32,
+        look: Look,
     },
     /// The tiles the GUI wants, most important first. Replaces any earlier
     /// list. `received` lists tiles the GUI got since its last `Want`.
@@ -1004,8 +1017,8 @@ struct WorkerState {
     /// where the reader is now, not what was scrolled past.
     contents: Vec<u32>,
     /// The pictures of parts of pages that are asked for: the number of each,
-    /// the page, the part of it and its scale.
-    pictures: VecDeque<(u64, u32, egui::Rect, f32)>,
+    /// the page, the part of it, its scale and its colors.
+    pictures: VecDeque<(u64, u32, egui::Rect, f32, Look)>,
     /// The search under way, a page at a time between tiles.
     search: Option<SearchJob>,
 }
@@ -1021,9 +1034,15 @@ struct SearchJob {
 
 impl WorkerState {
     /// A part of a page, if that can be drawn.
-    fn picture(&mut self, page: u32, part: egui::Rect, scale: f32) -> Option<egui::ColorImage> {
+    fn picture(
+        &mut self,
+        page: u32,
+        part: egui::Rect,
+        scale: f32,
+        look: Look,
+    ) -> Option<egui::ColorImage> {
         let (_, renderer) = self.current.as_mut()?;
-        let img = renderer.picture(page, part, scale).ok()?;
+        let img = renderer.picture(page, part, scale, look).ok()?;
         let size = [img.width, img.height];
         Some(egui::ColorImage::from_rgb(size, &img.pixels))
     }
@@ -1176,8 +1195,8 @@ fn worker_main(
         let Some(key) = st.queue.pop_front() else {
             let sent = if !st.contents.is_empty() {
                 send_content(&mut st, &tx)
-            } else if let Some((id, page, part, scale)) = st.pictures.pop_front() {
-                let picture = st.picture(page, part, scale);
+            } else if let Some((id, page, part, scale, look)) = st.pictures.pop_front() {
+                let picture = st.picture(page, part, scale, look);
                 tx.send(Reply::Picture { id, picture }).is_ok()
             } else if st.search.is_some() {
                 search_a_page(&mut st, &tx)
@@ -1351,7 +1370,8 @@ fn handle_request(st: &mut WorkerState, req: Request, tx: &Sender<Reply>, home: 
             page,
             part,
             scale,
-        } => st.pictures.push_back((id, page, part, scale)),
+            look,
+        } => st.pictures.push_back((id, page, part, scale, look)),
         Request::Want {
             doc,
             keys,
@@ -1453,6 +1473,7 @@ fn handle_loaded(st: &mut WorkerState, loaded: Loaded, tx: &Sender<Reply>) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::paper::{GREEN, NIGHT};
     use crate::tiles::{TILE, page_px, scale_key, tile_rect, tiles_in};
     use std::path::Path;
 
@@ -1514,7 +1535,7 @@ pub mod tests {
         let mut r = sample();
         let page = r.render(key(0, 2.0, 0, 0)).unwrap();
         let part = egui::Rect::from_min_max(egui::pos2(140.0, 130.0), egui::pos2(240.2, 200.0));
-        let picture = r.picture(0, part, 2.0).unwrap();
+        let picture = r.picture(0, part, 2.0, Look::WHITE).unwrap();
         assert_eq!((picture.width, picture.height), (201, 140));
         assert!(ink(&picture) > 100);
         for y in 0..picture.height {
@@ -1526,16 +1547,32 @@ pub mod tests {
             );
         }
 
+        // In the colors that a page has on screen.
+        let night = Look::of(NIGHT);
+        let dark = r.picture(0, part, 2.0, night).unwrap();
+        let mut pixels = picture.pixels.clone();
+        darken(&mut pixels, NIGHT);
+        assert!(night.dark && dark.pixels == pixels);
+        let green = Look::of(GREEN);
+        let tinted = r.picture(0, part, 2.0, green).unwrap();
+        let white = |img: &RgbImage, paper| img.pixels.chunks(3).filter(|p| *p == paper).count();
+        assert_eq!(white(&tinted, GREEN), white(&picture, Look::WHITE.paper));
+        assert!(!has(&tinted, [255; 3]));
+
         // It ends where the page does, and has a limit.
         let info = r.info().page_sizes[0];
-        let all = r.picture(0, egui::Rect::EVERYTHING, 1.0).unwrap();
+        let all = r
+            .picture(0, egui::Rect::EVERYTHING, 1.0, Look::WHITE)
+            .unwrap();
         let size = (info.w.ceil() as usize, info.h.ceil() as usize);
         assert_eq!((all.width, all.height), size);
-        let large = r.picture(0, egui::Rect::EVERYTHING, 1e9).unwrap();
+        let large = r
+            .picture(0, egui::Rect::EVERYTHING, 1e9, Look::WHITE)
+            .unwrap();
         let count = (large.width * large.height) as f32;
         assert!(count > 0.99 * MAX_PICTURE && count < 1.01 * MAX_PICTURE);
         let strip = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 0.1));
-        let long = r.picture(0, strip, 1e9).unwrap();
+        let long = r.picture(0, strip, 1e9, Look::WHITE).unwrap();
         assert!((long.width as f32 - MAX_SIDE).abs() < 3.0 && long.height < 5);
 
         let outside = part.translate(egui::vec2(0.0, 1000.0));
@@ -1548,7 +1585,10 @@ pub mod tests {
             (0, part, -1.0),
             (0, part, f32::NAN),
         ] {
-            assert!(r.picture(page, part, scale).is_err(), "{part:?} at {scale}");
+            assert!(
+                r.picture(page, part, scale, Look::WHITE).is_err(),
+                "{part:?} at {scale}"
+            );
         }
     }
 
@@ -1564,6 +1604,7 @@ pub mod tests {
                 page,
                 part,
                 scale: 1.0,
+                look: Look::WHITE,
             })
         };
         let pictures = |r| match r {
@@ -1831,7 +1872,6 @@ pub mod tests {
 
     #[test]
     fn dark_pages_turn_lightness_around_and_keep_hues() {
-        use crate::paper::NIGHT;
         let mut px = vec![
             255, 255, 255, // paper
             0, 0, 0, // ink
