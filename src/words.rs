@@ -47,6 +47,9 @@ pub struct Words {
 
     // The menu of a right click.
     pub copy: &'static str,
+    /// These two are in that of the search box.
+    pub cut: &'static str,
+    pub paste: &'static str,
     pub open_folder: &'static str,
 
     // The card that shows where a link leads.
@@ -119,6 +122,8 @@ impl Words {
         custom: "Custom",
 
         copy: "Copy",
+        cut: "Cut",
+        paste: "Paste",
         open_folder: "Open containing folder",
 
         page: |page| format!("Page {page}"),

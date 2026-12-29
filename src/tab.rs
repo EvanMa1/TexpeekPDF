@@ -2278,6 +2278,7 @@ impl Tab {
                                 .layout_no_wrap(count, chrome::small(), chrome.text2);
                         let after = count.size().x + 4.0 + 9.0 + 3.0 * 26.0 + 5.0 * 2.0;
                         let id = egui::Id::unique(("find-box", self.id));
+                        let selected = selected_in(ui.ctx(), id);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.find.text)
                                 .id(id)
@@ -2294,6 +2295,7 @@ impl Tab {
                             state.cursor.set_char_range(Some(all));
                             state.store(ui.ctx(), id);
                         }
+                        let had_menu = edit_menu(ui, chrome, sh.words, &edit, selected);
                         self.find.compose(&edit);
                         if edit.changed() {
                             self.find.quiet = false;
@@ -2319,7 +2321,7 @@ impl Tab {
                             if let Some(shift) = enter {
                                 step = Some(!shift);
                                 edit.request_focus();
-                            } else if escape {
+                            } else if escape && !had_menu {
                                 close = true;
                             }
                         }
@@ -3244,6 +3246,60 @@ fn note_wait(since_last: Duration, rested: Duration) -> Option<Duration> {
         .saturating_sub(rested)
         .min(NOTE_EVERY.saturating_sub(since_last));
     (!wait.is_zero()).then_some(wait)
+}
+
+/// What is selected in the text box `id`, if anything is.
+fn selected_in(ctx: &egui::Context, id: egui::Id) -> Option<egui::text::CCursorRange> {
+    let state = egui::text_edit::TextEditState::load(ctx, id)?;
+    state.cursor.char_range().filter(|r| !r.is_empty())
+}
+
+/// The menu of a right click in the text box `edit`, where `selected` was
+/// selected before. Returns whether it was open: then Escape was for it.
+fn edit_menu(
+    ui: &mut egui::Ui,
+    chrome: &Chrome,
+    words: &Words,
+    edit: &egui::Response,
+    selected: Option<egui::text::CCursorRange>,
+) -> bool {
+    use egui::{PointerButton, ViewportCommand};
+    let ctx = &ui.ctx().clone();
+    // For egui, a press of any button in the box selects anew, and one
+    // elsewhere, as in the menu, takes the keyboard from it.
+    let is_open = edit.context_menu_opened();
+    let left = is_open && edit.lost_focus();
+    let pressed = edit.contains_pointer()
+        && ctx.input(|i| {
+            let button = PointerButton::Secondary;
+            i.pointer.button_down(button) || i.pointer.button_released(button)
+        });
+    if left {
+        edit.request_focus();
+    }
+    if (left || pressed)
+        && selected.is_some()
+        && let Some(mut state) = egui::text_edit::TextEditState::load(ctx, edit.id)
+    {
+        state.cursor.set_char_range(selected);
+        state.store(ctx, edit.id);
+        ctx.request_repaint();
+    }
+    edit.context_menu(|ui| {
+        ui.set_width(MENU_WIDTH);
+        // The box does the rest, as if the keys had been pressed.
+        let mut item = |label, keys, command| {
+            if menu_item(ui, chrome, label, keys) {
+                ctx.send_viewport_cmd(command);
+            }
+        };
+        if selected.is_some() {
+            item(words.cut, "Ctrl+X", ViewportCommand::RequestCut);
+            item(words.copy, "Ctrl+C", ViewportCommand::RequestCopy);
+        }
+        item(words.paste, "Ctrl+V", ViewportCommand::RequestPaste);
+    });
+    is_open
 }
 
 /// The row that shows the document's file in the file manager.

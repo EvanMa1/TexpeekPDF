@@ -487,6 +487,9 @@ mod tests {
         /// What it has on the pages, if anything.
         note: Option<Note>,
         shapes: Vec<egui::epaint::ClippedShape>,
+        clipboard: String,
+        /// What the window does next, as the program has asked it to.
+        edits: Vec<Event>,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -584,6 +587,8 @@ mod tests {
                 pictures: Vec::new(),
                 note: None,
                 shapes: Vec::new(),
+                clipboard: String::new(),
+                edits: Vec::new(),
             }
         }
 
@@ -598,7 +603,8 @@ mod tests {
             self.reader.tab(self.shown.unwrap()).unwrap()
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        fn frame(&mut self, mut events: Vec<Event>) {
+            events.splice(0..0, self.edits.drain(..));
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
                 focused: true,
@@ -657,8 +663,22 @@ mod tests {
                 self.pictures.extend(deltas.into_iter().map(|d| d.image));
             }
             out.textures_delta.clear();
-            let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            self.goes_on = next.is_zero();
+            let window = &out.viewport_output[&egui::ViewportId::ROOT];
+            self.goes_on = window.repaint_delay.is_zero();
+            self.edits
+                .extend(window.commands.iter().filter_map(|c| match c {
+                    egui::ViewportCommand::RequestCut => Some(Event::Cut),
+                    egui::ViewportCommand::RequestCopy => Some(Event::Copy),
+                    egui::ViewportCommand::RequestPaste => {
+                        Some(Event::Paste(self.clipboard.clone()))
+                    }
+                    _ => None,
+                }));
+            for command in out.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    self.clipboard = text;
+                }
+            }
             self.shapes = out.shapes;
         }
 
@@ -860,6 +880,71 @@ mod tests {
         p.until(|p| p.tab().has_searched() && p.tab().searched_for() == "小路沿zhe");
         p.frame(Vec::new());
         assert!(p.text_rect(none).is_some());
+    }
+
+    /// What is selected in the search box is cut and copied from the menu, and
+    /// what was copied is pasted there.
+    #[test]
+    fn the_search_box_has_a_menu() {
+        let mut p = Program::with("chinese.pdf");
+        p.key(Modifiers::COMMAND, Key::F);
+        p.frame(vec![Event::Text("小路 沿".into())]);
+        p.frame(Vec::new());
+        let (copy, cut, paste) = (
+            Words::ENGLISH.copy,
+            Words::ENGLISH.cut,
+            Words::ENGLISH.paste,
+        );
+        let click = |p: &mut Program, text: &str, button| {
+            let at = p.text_rect(text).unwrap().center();
+            for pressed in [true, false] {
+                p.button(at, button, pressed);
+            }
+            for _ in 0..3 {
+                p.frame(Vec::new());
+            }
+        };
+        let (menu, choose) = (PointerButton::Secondary, PointerButton::Primary);
+
+        // Nothing is selected.
+        click(&mut p, "小路 沿", menu);
+        assert!(p.text_rect(paste).is_some());
+        assert_eq!((p.text_rect(cut), p.text_rect(copy)), (None, None));
+        // Escape closes the menu, and the box is still written in.
+        p.key(Modifiers::NONE, Key::Escape);
+        assert_eq!(p.text_rect(paste), None);
+        p.key(Modifiers::NONE, Key::End);
+        p.frame(vec![Event::Text("路".into())]);
+        p.frame(Vec::new());
+        assert!(p.text_rect("小路 沿路").is_some());
+
+        p.key(Modifiers::COMMAND, Key::A);
+        click(&mut p, "小路 沿路", menu);
+        click(&mut p, copy, choose);
+        assert_eq!(p.clipboard, "小路 沿路");
+        assert_eq!(p.text_rect(copy), None);
+        assert!(p.text_rect("小路 沿路").is_some());
+        // What was selected still is.
+        click(&mut p, "小路 沿路", menu);
+        p.clipboard.clear();
+        click(&mut p, cut, choose);
+        assert_eq!(p.clipboard, "小路 沿路");
+        assert_eq!(p.text_rect("小路 沿路"), None);
+        assert_eq!(p.tab().searched_for(), "");
+
+        // The box is empty but for what it says about itself.
+        p.clipboard = "小路".into();
+        click(&mut p, Words::ENGLISH.find_what, menu);
+        click(&mut p, paste, choose);
+        assert_eq!(p.tab().searched_for(), "小路");
+        p.until(|p| p.tab().has_searched());
+        p.frame(Vec::new());
+        assert!(p.text_rect("1 / 2").is_some());
+        // And it goes on from there.
+        p.key(Modifiers::NONE, Key::Enter);
+        assert!(p.text_rect("2 / 2").is_some());
+        p.key(Modifiers::NONE, Key::Escape);
+        assert_eq!(p.text_rect("小路"), None);
     }
 
     /// It is the program that opens files, so the toolbar has no button for it.
@@ -1242,6 +1327,8 @@ mod tests {
         night: "<night>",
         custom: "<custom>",
         copy: "<copy>",
+        cut: "<cut>",
+        paste: "<paste>",
         open_folder: "<open folder>",
         page: |page| format!("<{page}>"),
         pin: "<pin>",
@@ -1313,7 +1400,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         let mut listen = |p: &Program| {
             for text in p.texts() {
-                let keys = ["Ctrl+C", "Ctrl+I", "R", "G", "B"];
+                let keys = ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+I", "R", "G", "B"];
                 let is_marked = text.starts_with('<') && text.ends_with('>');
                 let is_word = text.contains(char::is_alphabetic) && !keys.contains(&&*text);
                 assert!(is_marked || !is_word, "{text:?} is in English");
@@ -1349,6 +1436,17 @@ mod tests {
                 listen(&p);
             }
         }
+        // The menu of the box, with what is there selected.
+        p.key(Modifiers::COMMAND, Key::F);
+        let word = p.text_rect("nowhere").unwrap().center();
+        for pressed in [true, false] {
+            p.button(word, PointerButton::Secondary, pressed);
+        }
+        p.frame(Vec::new());
+        p.shapes
+            .retain(|s| !matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "nowhere"));
+        listen(&p);
+        p.key(Modifiers::NONE, Key::Escape);
         p.key(Modifiers::NONE, Key::Escape);
 
         // The menus.
@@ -1407,6 +1505,8 @@ mod tests {
             "<night>",
             "<custom>",
             "<copy>",
+            "<cut>",
+            "<paste>",
             "<open folder>",
             "<pin>",
         ];
