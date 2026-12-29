@@ -731,7 +731,8 @@ fn show_address(sh: &mut Shared, chrome: &Chrome, uri: &str, link: Rect, view: R
     let shown = if platform::web_address(uri).is_some() {
         uri.to_owned()
     } else {
-        format!("{uri} (texpeek does not open this kind of address)")
+        let program = &sh.program;
+        format!("{uri} ({program} does not open this kind of address)")
     };
     sh.cjk.ensure_for(ctx, &shown);
     let font = chrome::small();

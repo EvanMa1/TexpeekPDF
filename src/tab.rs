@@ -644,6 +644,21 @@ impl Tab {
         self.doc.is_some() || self.failed.is_some()
     }
 
+    /// Why the file could not be opened, if there is nothing to show.
+    pub fn failure(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    /// The title that the document gives itself.
+    pub fn title(&self) -> Option<&str> {
+        self.doc.as_ref()?.title.as_deref()
+    }
+
+    /// How many pages it has.
+    pub fn pages(&self) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.sizes.len())
+    }
+
     /// Whether tiles were missing in the last frame.
     #[cfg(test)]
     pub fn waits(&self) -> bool {
@@ -1545,8 +1560,10 @@ impl Tab {
                         sh.open_outside(pdf, uri.clone(), open);
                     }
                 } else {
-                    let e =
-                        format!("Could not open {uri}: texpeek only opens web and mail addresses");
+                    let program = &sh.program;
+                    let e = format!(
+                        "Could not open {uri}: {program} only opens web and mail addresses"
+                    );
                     self.report(sh, ErrorKind::Outside, e, None);
                 }
             }
@@ -1777,7 +1794,7 @@ impl Tab {
 
     /// The page being read (0-based). Scrolled to the end, that is the last
     /// page, even when it is too short to reach far up the view.
-    fn current_page(&self) -> usize {
+    pub fn current_page(&self) -> usize {
         let Some(l) = &self.layout else {
             return 0;
         };

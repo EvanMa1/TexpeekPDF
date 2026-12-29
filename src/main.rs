@@ -10,43 +10,14 @@
 // an editor launches the viewer.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod app;
-mod cache;
-mod chrome;
-mod editor;
-mod find;
-mod fonts;
-#[cfg(windows)]
-mod frame;
-mod home;
-mod instance;
-mod layout;
-mod mention;
-mod names;
-mod outline;
-mod output;
-mod paper;
-mod platform;
-mod recent;
-mod refer;
-mod render;
-mod state;
-mod strip;
-mod synctex;
-mod tab;
-mod text;
-mod tiles;
-mod top;
-mod watch;
-mod wheel;
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use editor::Editor;
-use instance::{Claim, Message, Request};
-use platform::full_path;
+use texpeek::editor::Editor;
+use texpeek::instance::{Claim, Message, Request};
+use texpeek::platform::full_path;
+use texpeek::{NAME, app, instance, output, platform, state};
 
 const USAGE: &str = "\
 texpeek - a lightweight PDF viewer for LaTeX previews
@@ -244,25 +215,25 @@ fn main() {
             // no texpeek runs to take the request, start again out of its
             // reach and let the new process take over. This one never
             // listens: requests handed to it would end with it.
-            match instance::hand_over(&request) {
+            match instance::hand_over(NAME, &request) {
                 Some(claim) => claim,
                 None => match restart(&request) {
                     Ok(()) => return,
                     Err(e) => {
                         eprintln!("texpeek: {e}");
-                        instance::claim(&request)
+                        instance::claim(NAME, &request)
                     }
                 },
             }
         } else {
-            instance::claim(&request)
+            instance::claim(NAME, &request)
         };
         match claim {
             Claim::Delivered => {
                 for pdf in more {
                     // If this one is refused, the others would be too.
                     let request = Message::Open { pdf }.into();
-                    let Some(Claim::Delivered) = instance::hand_over(&request) else {
+                    let Some(Claim::Delivered) = instance::hand_over(NAME, &request) else {
                         break;
                     };
                 }
@@ -281,7 +252,7 @@ fn main() {
     let came = Instant::now();
     // Only the texpeek that shows the window reads and writes what is
     // remembered between runs.
-    let store = state::Store::open();
+    let store = state::Store::open(NAME);
     // The tabs of a texpeek beside others are its own affair. And any
     // program of the user can write that file: one that runs as an
     // administrator does not open what it says.

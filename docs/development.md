@@ -5,6 +5,8 @@
 | File | What it does |
 | ---- | ------------ |
 | `src/main.rs` | the command line; makes the first window |
+| `src/lib.rs` | everything else, as a library that `main.rs` and other programs use |
+| `src/reader.rs` | PDFs in the window of another program |
 | `src/app.rs` | the windows and their tabs, a tab dragged out to a window of its own, requests of other processes, results of SyncTeX, the menu of colors, and what the tabs share |
 | `src/top.rs` | the row at the top: the menu with its dialogs, the room for the tabs, and on Windows the icon and the buttons of the window |
 | `src/frame.rs` | Windows only: has that row take the place of the title bar of each window, and gives the window its icon |
@@ -81,6 +83,26 @@ At the next start each file gets its tab, but only the one that is shown is open
 (`Tab::put_off`). A file whose first page has not been drawn yet is not written down while the
 program runs (`Core::keep_tabs`): should it bring the program down, it does so once and not at
 every start.
+
+## Use in another program
+
+The package is a library too. [`src/reader.rs`](../src/reader.rs) shows PDFs in the window of
+another program that is made with eframe, as in a tab of texpeek; an example is at its top. The
+rest is texpeek itself, and can change with any version, so name the commit:
+
+```toml
+[dependencies]
+texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
+```
+
+- eframe and egui have to be of the version that texpeek has.
+- The program gives a name of its own to what it takes from `texpeek::state` and
+  `texpeek::instance`. With the one of texpeek, they would share their settings, and one would
+  get the files that the other is to open.
+- Cargo takes some things only from the program that is built: copy `.cargo/config.toml` for one
+  that needs no Visual C++ runtime, and `[profile.dev.package.mupdf-sys]` from `Cargo.toml` for
+  fast debug builds. The icon and the version that `build.rs` makes are for `texpeek.exe` alone.
+- The license is the AGPL, as for MuPDF: it holds for the whole program.
 
 ## Building on Windows
 

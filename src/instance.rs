@@ -198,11 +198,12 @@ pub enum Claim {
     Alone(String),
 }
 
-/// Hands `msg` to the running instance, or, if there is none, makes this
-/// process the one that others hand their requests to.
-pub fn claim(request: &Request) -> Claim {
+/// Hands `msg` to the running instance of `program`, or, if there is none,
+/// makes this process the one that others hand their requests to. The name of
+/// the program is part of a file name: letters, digits and hyphens.
+pub fn claim(program: &str, request: &Request) -> Claim {
     match request.encode() {
-        Ok(bytes) => claim_at(&imp::endpoint(), &bytes, true)
+        Ok(bytes) => claim_at(&imp::endpoint(program), &bytes, true)
             .unwrap_or_else(|| Claim::Alone("nobody listens".into())),
         Err(e) => Claim::Alone(e),
     }
@@ -210,9 +211,9 @@ pub fn claim(request: &Request) -> Claim {
 
 /// Hands `msg` to the running instance, if there is one, without ever
 /// listening in its place: `None` if no instance is running.
-pub fn hand_over(request: &Request) -> Option<Claim> {
+pub fn hand_over(program: &str, request: &Request) -> Option<Claim> {
     match request.encode() {
-        Ok(bytes) => claim_at(&imp::endpoint(), &bytes, false),
+        Ok(bytes) => claim_at(&imp::endpoint(program), &bytes, false),
         Err(e) => Some(Claim::Alone(e)),
     }
 }
@@ -351,7 +352,7 @@ mod imp {
     /// A socket in `$XDG_RUNTIME_DIR` or in a private directory in the
     /// temporary directory, one for each display: a window on another
     /// display (another seat, `ssh -X`) is no use to the user here.
-    pub fn endpoint() -> Endpoint {
+    pub fn endpoint(program: &str) -> Endpoint {
         // texpeek does not use X11 on macOS, where XQuartz sets DISPLAY.
         let display = if cfg!(target_os = "macos") {
             String::new()
@@ -363,9 +364,9 @@ mod imp {
         // A display name can be a long path: a hash keeps the socket's
         // path short enough.
         let name = if display.is_empty() {
-            "texpeek.sock".to_owned()
+            format!("{program}.sock")
         } else {
-            format!("texpeek-{:016x}.sock", super::hash(display.as_bytes()))
+            format!("{program}-{:016x}.sock", super::hash(display.as_bytes()))
         };
         let uid = unsafe { libc::getuid() };
         // Only use a directory that is ours and private, so that nobody
@@ -380,8 +381,8 @@ mod imp {
         {
             dirs.push((dir, false));
         }
-        dirs.push((std::env::temp_dir().join(format!("texpeek-{uid}")), true));
-        dirs.push((PathBuf::from(format!("/tmp/texpeek-{uid}")), true));
+        dirs.push((std::env::temp_dir().join(format!("{program}-{uid}")), true));
+        dirs.push((PathBuf::from(format!("/tmp/{program}-{uid}")), true));
         for (dir, create) in dirs {
             let path = dir.join(&name);
             // A socket's path must fit in 104 bytes (macOS, BSD) or 108
@@ -561,17 +562,17 @@ mod imp {
     }
 
     /// A pipe per user, session and integrity level:
-    /// `\\.\pipe\texpeek-<session>-<level>-<user>`. A texpeek run as
+    /// `\\.\pipe\<program>-<session>-<level>-<user>`. A texpeek run as
     /// administrator has a pipe of its own: programs that are not must not
     /// hand it requests, and with them editor commands to run.
-    pub fn endpoint() -> Endpoint {
+    pub fn endpoint(program: &str) -> Endpoint {
         let mut session = 0u32;
         unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
         let level = integrity().unwrap_or(MEDIUM);
         let user = std::env::var("USERNAME").unwrap_or_default();
         // Any user name makes a valid pipe name this way.
         let hash = super::hash(user.as_bytes());
-        format!(r"\\.\pipe\texpeek-{session}-{level:x}-{hash:016x}")
+        format!(r"\\.\pipe\{program}-{session}-{level:x}-{hash:016x}")
             .encode_utf16()
             .chain([0])
             .collect()
@@ -1111,6 +1112,30 @@ mod tests {
                 .chain([0])
                 .collect()
         }
+    }
+
+    /// Programs with other names do not hear of each other's requests. That
+    /// of texpeek stays what it is: another version may be running.
+    #[test]
+    fn each_program_has_its_own_endpoint() {
+        #[cfg(unix)]
+        let name = |program| {
+            let path = imp::endpoint(program);
+            path.file_name().map(|n| n.to_string_lossy().into_owned())
+        };
+        #[cfg(windows)]
+        let name = |program| {
+            let path = String::from_utf16_lossy(&imp::endpoint(program));
+            path.strip_prefix(r"\\.\pipe\").map(str::to_owned)
+        };
+        let is_of = |name: &str, program: &str| {
+            let rest = name.strip_prefix(program);
+            rest.is_some_and(|r| r.starts_with(['-', '.']))
+        };
+        let texpeek = name(crate::NAME).unwrap();
+        assert!(is_of(&texpeek, "texpeek"), "{texpeek}");
+        let other = name("other").unwrap();
+        assert!(is_of(&other, "other"), "{other}");
     }
 
     #[test]

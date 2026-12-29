@@ -544,7 +544,7 @@ pub fn elevated() -> bool {
 /// What the token of `process` says about `class`: the structure, in a
 /// buffer aligned for it. `process` needs `PROCESS_QUERY_LIMITED_INFORMATION`.
 #[cfg(windows)]
-pub fn token_info(
+pub(crate) fn token_info(
     process: windows_sys::Win32::Foundation::HANDLE,
     class: windows_sys::Win32::Security::TOKEN_INFORMATION_CLASS,
 ) -> std::io::Result<Vec<u64>> {

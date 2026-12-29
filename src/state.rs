@@ -460,8 +460,8 @@ fn parse_file(fields: &[&str]) -> Option<File> {
     })
 }
 
-/// The folder texpeek keeps its state in, if there is one.
-fn state_dir() -> Option<PathBuf> {
+/// The folder `program` keeps its state in, if there is one.
+fn state_dir(program: &str) -> Option<PathBuf> {
     let from = |var: &str| {
         std::env::var_os(var)
             .map(PathBuf::from)
@@ -471,13 +471,13 @@ fn state_dir() -> Option<PathBuf> {
         // Local, not roaming: the positions are of files on this computer.
         from("LOCALAPPDATA")
             .or_else(|| from("APPDATA"))
-            .map(|d| d.join("texpeek"))
+            .map(|d| d.join(program))
     } else if cfg!(target_os = "macos") {
-        from("HOME").map(|h| h.join("Library/Application Support/texpeek"))
+        from("HOME").map(|h| h.join("Library/Application Support").join(program))
     } else {
         from("XDG_STATE_HOME")
             .or_else(|| from("HOME").map(|h| h.join(".local/state")))
-            .map(|d| d.join("texpeek"))
+            .map(|d| d.join(program))
     }
 }
 
@@ -591,10 +591,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads the state file and starts the thread that writes it. Returns
-    /// the settings it holds.
-    pub fn open() -> (Store, Settings) {
-        match state_dir() {
+    /// Reads the state file of `program` and starts the thread that writes
+    /// it. Returns the settings it holds.
+    pub fn open(program: &str) -> (Store, Settings) {
+        match state_dir(program) {
             Some(dir) => Store::open_in(dir),
             None => (Store::in_memory(), Settings::default()),
         }

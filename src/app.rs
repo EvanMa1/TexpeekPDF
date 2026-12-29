@@ -57,10 +57,10 @@ pub struct Outcome {
     /// The window it was asked for in.
     window: ViewportId,
     /// The PDF it is about.
-    pdf: PathBuf,
+    pub pdf: PathBuf,
     /// The kind of error it is if it failed.
     kind: ErrorKind,
-    result: Result<(), String>,
+    pub result: Result<(), String>,
 }
 
 /// Something asked for while the window is being drawn that is done after
@@ -74,6 +74,8 @@ pub enum Action {
 
 /// What all tabs share.
 pub struct Shared {
+    /// The program it is, for what is said to the user.
+    pub program: String,
     pub ctx: egui::Context,
     /// The window whose tabs are being dealt with. It is not always the one
     /// that is being drawn: what comes from outside is for any of them.
@@ -237,6 +239,39 @@ struct Window {
 }
 
 impl Shared {
+    /// For the first window, with a thread for SyncTeX. What comes of things
+    /// done on other threads is received at the end returned with it.
+    pub fn new(
+        program: &str,
+        ctx: &egui::Context,
+        editor: Editor,
+        (store, settings): (state::Store, state::Settings),
+    ) -> (Shared, Receiver<Outcome>) {
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        let sh = Shared {
+            program: program.to_owned(),
+            ctx: ctx.clone(),
+            window: ViewportId::ROOT,
+            asleep: Asleep::default(),
+            searcher: Searcher::spawn(move || repaint.request_repaint_of(ViewportId::ROOT)),
+            editor,
+            outcome_tx,
+            cache: TileCache::new(DEFAULT_BUDGET),
+            frame: 0,
+            cjk: CjkFallback::default(),
+            store,
+            settings,
+            recent: Recent::default(),
+            ids: Arc::new(AtomicU64::new(1)),
+            loading: false,
+            no_zoom: false,
+            asked: Vec::new(),
+            keys_taken: false,
+        };
+        (sh, outcome_rx)
+    }
+
     /// Has the window whose tabs are being dealt with drawn again after a
     /// while. For one that is minimized, the first window looks after them.
     pub fn repaint_after(&self, wait: Duration) {
@@ -563,23 +598,6 @@ impl Window {
         }
     }
 
-    /// A turn of the wheel is spread over some frames. What is left of it
-    /// when another tab is shown, or when the pointer leaves the card of a
-    /// link, is not for the pages there now.
-    fn ignore_old_wheel(&mut self, ctx: &egui::Context) {
-        if !self.wheel_was_before {
-            return;
-        }
-        ctx.input_mut(|i| {
-            let turned = |e: &Event| matches!(e, Event::MouseWheel { .. } | Event::Zoom(_));
-            let left = i.smooth_scroll_delta != Vec2::ZERO || i.zoom_delta() != 1.0;
-            self.wheel_was_before = left && !i.events.iter().any(turned);
-            if self.wheel_was_before {
-                i.smooth_scroll_delta = Vec2::ZERO;
-            }
-        });
-    }
-
     /// Shrinks the window once at startup if it does not fit on the screen.
     /// eframe limits the requested size to the monitor, but the title bar
     /// and the taskbar can still push the bottom of the window off screen,
@@ -627,51 +645,18 @@ impl Core {
         (store, mut settings): (state::Store, state::Settings),
         keeps_tabs: bool,
     ) -> Core {
-        // Ctrl +/- zoom the document, not the whole UI.
-        cc.egui_ctx.options_mut(|o| {
-            o.zoom_with_keyboard = false;
-        });
-        update_input_options(&cc.egui_ctx);
-        chrome::install(&cc.egui_ctx);
-        fonts::install_ui_font(&cc.egui_ctx);
-        cc.egui_ctx.all_styles_mut(|s| {
-            // No darkening at the edges of the page view while scrolling.
-            s.spacing.scroll.fade.strength = 0.0;
-            // Rubber-banding checks an offset set from code against the
-            // previous frame's content size. After a zoom-in near the end of
-            // the document it would pull the view back by several pages.
-            s.spacing.scroll.kinetic.rubber_band = false;
-        });
+        set_up(&cc.egui_ctx);
         if let Some(inbox) = &messages {
             let ctx = cc.egui_ctx.clone();
             inbox.on_arrival(move || ctx.request_repaint_of(ViewportId::ROOT));
         }
-        let ctx = cc.egui_ctx.clone();
-        let (outcome_tx, outcome_rx) = mpsc::channel();
         if platform::elevated() {
             // Any program of the user can write that file (see `editor`).
             settings.inverse = None;
         }
-        let asleep = Asleep::default();
-        let sh = Shared {
-            ctx: cc.egui_ctx.clone(),
-            window: ViewportId::ROOT,
-            asleep: asleep.clone(),
-            searcher: Searcher::spawn(move || ctx.request_repaint_of(ViewportId::ROOT)),
-            editor: start.editor.clone(),
-            outcome_tx,
-            cache: TileCache::new(DEFAULT_BUDGET),
-            frame: 0,
-            cjk: CjkFallback::default(),
-            store,
-            settings,
-            recent: Recent::default(),
-            ids: Arc::new(AtomicU64::new(1)),
-            loading: false,
-            no_zoom: false,
-            asked: Vec::new(),
-            keys_taken: false,
-        };
+        let editor = start.editor.clone();
+        let (sh, outcome_rx) = Shared::new(crate::NAME, &cc.egui_ctx, editor, (store, settings));
+        let asleep = sh.asleep.clone();
         let mut first = Window::new(ViewportId::ROOT, "texpeek", Tab::new(&sh), asleep);
         first.unborn = false;
         first.tabs[0].shown_at = 1;
@@ -1632,17 +1617,8 @@ impl Core {
             }
         }
         let win = &mut self.windows[w];
-        // Where the pointer is after what has come.
-        let moved = input.events.iter().rev().find_map(|e| match e {
-            Event::PointerMoved(p) => Some(*p),
-            _ => None,
-        });
-        let at = moved.or_else(|| ctx.input_for(id, |i| i.pointer.hover_pos()));
-        let free = win.dialog.is_none() && !win.menu;
-        if free && at.is_some_and(|p| win.shown().is_on_pages(p)) {
-            let next = ctx.input_for(id, |i| i.time + f64::from(i.predicted_dt));
-            win.wheel
-                .turn(input.time.unwrap_or(next), &mut input.events);
+        if win.dialog.is_none() && !win.menu {
+            turn_wheel(&mut win.wheel, &win.tabs[win.active], ctx, input);
         }
     }
 
@@ -1786,7 +1762,7 @@ impl Core {
         let win = &mut self.windows[w];
         self.sh.loading = win.shown().loading.is_some() || win.show_when_ready.is_some();
         win.wheel_was_before |= win.tabs[win.active].left_card(&ctx);
-        win.ignore_old_wheel(&ctx);
+        ignore_old_wheel(&mut win.wheel_was_before, &ctx);
         // Said anew in every frame: it must not outlast its reason.
         self.sh.no_zoom = win.wheel_was_before || win.dialog.is_some();
         let tab = &mut win.tabs[win.active];
@@ -1914,6 +1890,58 @@ impl Core {
     }
 }
 
+/// Has egui be as texpeek's windows need it to be.
+pub fn set_up(ctx: &egui::Context) {
+    // Ctrl +/- zoom the document, not the whole UI.
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+    });
+    update_input_options(ctx);
+    chrome::install(ctx);
+    fonts::install_ui_font(ctx);
+    ctx.all_styles_mut(|s| {
+        // No darkening at the edges of the page view while scrolling.
+        s.spacing.scroll.fade.strength = 0.0;
+        // Rubber-banding checks an offset set from code against the
+        // previous frame's content size. After a zoom-in near the end of
+        // the document it would pull the view back by several pages.
+        s.spacing.scroll.kinetic.rubber_band = false;
+    });
+}
+
+/// Has the turns of the wheel in what has come from the system go as far on
+/// the pages of `tab` as `wheel` says, if the pointer is on them.
+pub fn turn_wheel(wheel: &mut Wheel, tab: &Tab, ctx: &egui::Context, input: &mut egui::RawInput) {
+    let id = input.viewport_id;
+    // Where the pointer is after what has come.
+    let moved = input.events.iter().rev().find_map(|e| match e {
+        Event::PointerMoved(p) => Some(*p),
+        _ => None,
+    });
+    let at = moved.or_else(|| ctx.input_for(id, |i| i.pointer.hover_pos()));
+    if at.is_some_and(|p| tab.is_on_pages(p)) {
+        let next = ctx.input_for(id, |i| i.time + f64::from(i.predicted_dt));
+        wheel.turn(input.time.unwrap_or(next), &mut input.events);
+    }
+}
+
+/// A turn of the wheel is spread over some frames. What is left of it when
+/// another tab is shown, or when the pointer leaves the card of a link, is not
+/// for the pages there now: `was_before` says so, until nothing is left.
+pub fn ignore_old_wheel(was_before: &mut bool, ctx: &egui::Context) {
+    if !*was_before {
+        return;
+    }
+    ctx.input_mut(|i| {
+        let turned = |e: &Event| matches!(e, Event::MouseWheel { .. } | Event::Zoom(_));
+        let left = i.smooth_scroll_delta != Vec2::ZERO || i.zoom_delta() != 1.0;
+        *was_before = left && !i.events.iter().any(turned);
+        if *was_before {
+            i.smooth_scroll_delta = Vec2::ZERO;
+        }
+    });
+}
+
 /// Where in `events`, which follow those `heard` in the same turn, the pointer
 /// moves on after a button was pressed. For egui, what was pressed is what is
 /// under the pointer at the end of a turn: that has to be before.
@@ -1970,7 +1998,7 @@ fn input_options(touch: bool) -> egui::InputOptions {
 }
 
 /// Has egui go by [`input_options`]: once at the start, then in every frame.
-fn update_input_options(ctx: &egui::Context) {
+pub fn update_input_options(ctx: &egui::Context) {
     let options = input_options(ctx.input(|i| i.any_touches()));
     ctx.options_mut(|o| o.input_options = options);
 }
