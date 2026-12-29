@@ -34,6 +34,9 @@ pub struct Entry {
     pub end: usize,
     /// None for an entry that leads out of the document, or nowhere.
     pub target: Option<Target>,
+    /// That is in the right one of two columns, going by where it is across
+    /// the page.
+    pub right: bool,
 }
 
 impl Entry {
@@ -83,11 +86,13 @@ pub fn read(doc: &Document, bounds: &[Rect]) -> Vec<Entry> {
             continue;
         }
         let title = item.get_dict("Title").ok().flatten();
+        let target = places.of_entry(&item).ok().flatten();
         entries.push(Entry {
             title: clean_title(&title.map(|t| text_of(&pdf, &t)).unwrap_or_default()),
             depth,
             end: 0,
-            target: places.of_entry(&item).ok().flatten(),
+            right: target.is_some_and(|t| is_right(&t, bounds[t.page].width())),
+            target,
         });
         // What is under it comes before what follows it.
         todo.extend(entry_at(&item, "Next").map(|e| (e, depth)));
@@ -97,6 +102,13 @@ pub fn read(doc: &Document, bounds: &[Rect]) -> Vec<Entry> {
     }
     set_ends(&mut entries);
     entries
+}
+
+/// Whether a place on a page of this width is in the right one of two columns.
+/// That one can begin a little before the middle, but no title in the middle of
+/// the page does.
+pub fn is_right(place: &Target, width: f32) -> bool {
+    place.x.is_some_and(|x| x >= 0.49 * width)
 }
 
 /// Fills in where the entries under each entry end.
@@ -392,13 +404,17 @@ pub fn visible(entries: &[Entry], open: impl Fn(usize) -> bool) -> Vec<usize> {
 }
 
 /// The entry of the part of the document at `y` points down page `page`:
-/// the last one that starts there or before.
-pub fn current(entries: &[Entry], page: usize, y: f32) -> Option<usize> {
-    let mut best: Option<(usize, f32, usize)> = None;
+/// the last one that starts there or before. If the page has two columns,
+/// `right` says which one is being read: the left one comes first, all the way
+/// down.
+pub fn current(entries: &[Entry], page: usize, y: f32, right: bool) -> Option<usize> {
+    let on_page = |e: &Entry| e.target.is_some_and(|t| t.page == page);
+    let right = right && entries.iter().any(|e| e.right && on_page(e));
+    let mut best: Option<(usize, (bool, f32), usize)> = None;
     for (i, e) in entries.iter().enumerate() {
         let Some(t) = e.target else { continue };
-        let ty = t.y.unwrap_or(0.0);
-        if t.page > page || (t.page == page && ty > y) {
+        let at = (e.right, t.y.unwrap_or(0.0));
+        if t.page > page || (t.page == page && at > (right, y)) {
             continue;
         }
         // On a tie the later entry wins: it is the one further in. On a page
@@ -408,10 +424,10 @@ pub fn current(entries: &[Entry], page: usize, y: f32) -> Option<usize> {
         let better = match best {
             None => true,
             Some((bp, _, _)) if t.page > bp || t.page == bp && t.page < page => true,
-            Some((bp, by, _)) => t.page == bp && t.y.is_some() && ty >= by,
+            Some((bp, b, _)) => t.page == bp && t.y.is_some() && at >= b,
         };
         if better {
-            best = Some((t.page, ty, i));
+            best = Some((t.page, at, i));
         }
     }
     best.map(|(_, _, i)| i)
@@ -665,7 +681,7 @@ impl Sidebar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Depth, title and where it leads (page and y).
@@ -684,6 +700,7 @@ mod tests {
                     x: None,
                     y: Some(y),
                 }),
+                right: false,
             })
             .collect();
         for i in 0..entries.len() {
@@ -721,18 +738,18 @@ mod tests {
     #[test]
     fn the_current_entry_is_the_last_that_starts_before() {
         let e = sample();
-        assert_eq!(current(&e, 0, 50.0), None);
-        assert_eq!(current(&e, 0, 100.0), Some(0));
-        assert_eq!(current(&e, 1, 0.0), Some(0));
-        assert_eq!(current(&e, 1, 60.0), Some(1));
-        assert_eq!(current(&e, 2, 5.0), Some(2));
-        assert_eq!(current(&e, 2, 500.0), Some(3));
-        assert_eq!(current(&e, 4, 0.0), Some(4));
-        assert_eq!(current(&e, 9, 0.0), Some(6));
+        assert_eq!(current(&e, 0, 50.0, false), None);
+        assert_eq!(current(&e, 0, 100.0, false), Some(0));
+        assert_eq!(current(&e, 1, 0.0, false), Some(0));
+        assert_eq!(current(&e, 1, 60.0, false), Some(1));
+        assert_eq!(current(&e, 2, 5.0, false), Some(2));
+        assert_eq!(current(&e, 2, 500.0, false), Some(3));
+        assert_eq!(current(&e, 4, 0.0, false), Some(4));
+        assert_eq!(current(&e, 9, 0.0, false), Some(6));
         // A section and its first subsection at the same place: the
         // subsection.
         let same = tree(&[(0, "A", Some((0, 10.0))), (1, "A.1", Some((0, 10.0)))]);
-        assert_eq!(current(&same, 0, 20.0), Some(1));
+        assert_eq!(current(&same, 0, 20.0, false), Some(1));
         // Three sections somewhere on a page: the first, until the next page.
         let mut pages = tree(&[
             (0, "A", Some((0, 0.0))),
@@ -743,12 +760,12 @@ mod tests {
         for target in pages.iter_mut().filter_map(|e| e.target.as_mut()) {
             target.y = None;
         }
-        assert_eq!(current(&pages, 1, 0.0), Some(1));
-        assert_eq!(current(&pages, 1, 700.0), Some(1));
-        assert_eq!(current(&pages, 2, 0.0), Some(3));
+        assert_eq!(current(&pages, 1, 0.0, false), Some(1));
+        assert_eq!(current(&pages, 1, 700.0, false), Some(1));
+        assert_eq!(current(&pages, 2, 0.0, false), Some(3));
         // Entries out of order still give the furthest one passed.
         let odd = tree(&[(0, "Late", Some((3, 0.0))), (0, "Early", Some((1, 0.0)))]);
-        assert_eq!(current(&odd, 2, 0.0), Some(1));
+        assert_eq!(current(&odd, 2, 0.0, false), Some(1));
     }
 
     #[test]
@@ -856,7 +873,7 @@ mod tests {
         Document::from_bytes(pdf_bytes(entries, more).as_bytes(), "application/pdf").unwrap()
     }
 
-    fn pdf_bytes(entries: &[&str], more: &str) -> String {
+    pub fn pdf_bytes(entries: &[&str], more: &str) -> String {
         let mut objects = vec![
             (
                 1,
@@ -1085,10 +1102,50 @@ mod tests {
             (0, "Right, high", Some((0, 520.0))),
             (0, "Later", Some((4, 80.0))),
         ]);
-        assert_eq!(current(&e, 0, 550.0), Some(1));
-        assert_eq!(current(&e, 1, 0.0), Some(1));
-        assert_eq!(current(&e, 3, 700.0), Some(1));
-        assert_eq!(current(&e, 4, 100.0), Some(2));
+        assert_eq!(current(&e, 0, 550.0, false), Some(1));
+        assert_eq!(current(&e, 1, 0.0, false), Some(1));
+        assert_eq!(current(&e, 3, 700.0, false), Some(1));
+        assert_eq!(current(&e, 4, 100.0, false), Some(2));
+    }
+
+    #[test]
+    fn two_columns_are_read_one_after_the_other() {
+        let mut e = tree(&[
+            (0, "Before", Some((0, 500.0))),
+            (0, "Left", Some((1, 100.0))),
+            (0, "Left, low", Some((1, 400.0))),
+            (0, "Right", Some((1, 60.0))),
+            (1, "Right, below", Some((1, 300.0))),
+            (0, "After", Some((2, 90.0))),
+        ]);
+        e[3].right = true;
+        e[4].right = true;
+        assert_eq!(current(&e, 1, 80.0, false), Some(0));
+        assert_eq!(current(&e, 1, 120.0, false), Some(1));
+        assert_eq!(current(&e, 1, 700.0, false), Some(2));
+        assert_eq!(current(&e, 1, 20.0, true), Some(2));
+        assert_eq!(current(&e, 1, 80.0, true), Some(3));
+        assert_eq!(current(&e, 1, 700.0, true), Some(4));
+        assert_eq!(current(&e, 2, 0.0, false), Some(4));
+        // A page of one column, of which only the right half is seen.
+        assert_eq!(current(&e, 2, 50.0, true), Some(4));
+        assert_eq!(current(&e, 2, 95.0, true), Some(5));
+    }
+
+    #[test]
+    fn the_right_column_is_known_by_where_an_entry_leads() {
+        let at = |place: &str| format!("/Title(A)/Dest[3 0 R {place}]");
+        let entries = [
+            "/XYZ 20 200 0",
+            "/XYZ 99 200 0",
+            "/XYZ 95 200 0",
+            "/XYZ null 200 0",
+            "/Fit",
+        ];
+        let doc = pdf(&entries.map(at).each_ref().map(|e| &**e), "");
+        let pages = vec![Rect::new(0.0, 0.0, 200.0, 300.0); 3];
+        let right: Vec<bool> = read(&doc, &pages).iter().map(|e| e.right).collect();
+        assert_eq!(right, [false, true, false, false, false]);
     }
 
     /// Chapters with three sections each.

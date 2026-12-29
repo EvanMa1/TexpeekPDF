@@ -412,6 +412,8 @@ pub struct Tab {
     /// The outline entry last clicked, and the scroll offset it led to:
     /// it stays highlighted until the view moves.
     picked: Option<(usize, Option<Vec2>)>,
+    /// The page whose right column was gone to, for as long as it is read.
+    right_on: Option<usize>,
     /// The links and the text of pages of `doc`, as far as they are known,
     /// and the pages they were asked for.
     links: HashMap<usize, Vec<Link>>,
@@ -502,6 +504,7 @@ impl Tab {
             noted_at: Instant::now(),
             sidebar: outline::Sidebar::default(),
             picked: None,
+            right_on: None,
             links: HashMap::new(),
             pages: HashMap::new(),
             pages_asked: HashSet::new(),
@@ -1543,6 +1546,7 @@ impl Tab {
             }
         }
         self.pending_scroll = Some(vec2(x, y));
+        self.right_on = outline::is_right(&t, r.w / l.zoom).then_some(t.page);
     }
 
     /// The place at the top left of the view, to come back to.
@@ -1583,6 +1587,7 @@ impl Tab {
             // Applied when the next frame is laid out.
             self.reload_anchor = Some(place);
             self.picked = None;
+            self.right_on = None;
         }
     }
 
@@ -1826,7 +1831,13 @@ impl Tab {
             let l = self.layout.as_ref()?;
             let probe = l.reading_y(self.scroll.y, self.viewport.y);
             let a = l.anchor_at(self.scroll.x, probe)?;
-            outline::current(&doc.outline, a.page, a.y_pt)
+            let r = l.pages[a.page];
+            // At the end of the page, both columns have been read. Before, it
+            // is the right one if little is seen of the left one.
+            let right = probe >= r.bottom()
+                || self.scroll.x > r.x + r.w / 4.0
+                || self.right_on == Some(a.page);
+            outline::current(&doc.outline, a.page, a.y_pt, right)
         });
         let clicked = ui
             .push_id(("texpeek", self.id), |ui| {
@@ -2718,6 +2729,8 @@ impl Tab {
         if let Some((_, at @ None)) = &mut self.picked {
             *at = Some(self.scroll);
         }
+        let page = self.current_page();
+        self.right_on.take_if(|p| *p != page);
         if std::mem::take(&mut self.find.landed) {
             self.find.view = Some(self.scroll);
         }

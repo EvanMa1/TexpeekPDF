@@ -852,6 +852,63 @@ mod tests {
         }
     }
 
+    /// In two columns, the outline marks what is read in the left one until it
+    /// was read to the end, or until somebody goes to the right one.
+    #[test]
+    fn the_outline_marks_what_is_read_in_two_columns() {
+        let entry = |(title, page, x, y): (&str, u32, u32, u32)| {
+            format!("/Title({title})/Dest[{page} 0 R /XYZ {x} {y} 0]")
+        };
+        let entries = [
+            ("One", 4, 20, 280),
+            ("Two", 4, 20, 60),
+            ("Three", 4, 110, 270),
+            ("Four", 4, 110, 150),
+            ("Five", 5, 20, 100),
+            ("Six", 5, 110, 200),
+        ];
+        let entries = entries.map(entry);
+        let pdf = crate::outline::tests::pdf_bytes(&entries.each_ref().map(|e| &**e), "");
+        let dir = std::env::temp_dir().join(format!("texpeek-columns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("columns.pdf");
+        std::fs::write(&file, pdf).unwrap();
+
+        let mut p = Program::new((Store::in_memory(), Settings::default()));
+        p.reader.set_sidebar(false);
+        p.outline = Some(Turn::Before);
+        let id = p.reader.open(&file);
+        p.shown = Some(id);
+        p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits());
+        let marked = |p: &mut Program| {
+            p.rest();
+            marked_row(p)
+        };
+        // "Three" is as high as "One", and further on in the document.
+        p.reader.go_to(id, 1, None);
+        p.frame(Vec::new());
+        assert_eq!(marked(&mut p).as_deref(), Some("One"));
+        // Gone to, and on from there.
+        p.click(p.text_rect("Three").unwrap().center());
+        assert_eq!(marked(&mut p).as_deref(), Some("Three"));
+        let there = p.place();
+        p.key(Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(marked(&mut p).as_deref(), Some("Three"));
+        assert_ne!(p.place(), there);
+        while p.reader.page(id) == 1 {
+            p.key(Modifiers::NONE, Key::ArrowDown);
+        }
+        assert_eq!(marked(&mut p).as_deref(), Some("Four"));
+        // The end of the document.
+        p.key(Modifiers::NONE, Key::End);
+        assert_eq!(marked(&mut p).as_deref(), Some("Six"));
+        // Back on the page, from the start.
+        p.reader.go_to(id, 1, None);
+        p.frame(Vec::new());
+        assert_eq!(marked(&mut p).as_deref(), Some("One"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn several_pdfs_are_open() {
         let mut p = Program::with("outline.pdf");
