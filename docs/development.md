@@ -102,6 +102,8 @@ texpeek = { git = "https://github.com/EvanMa1/TexpeekPDF", rev = "..." }
 - With `Reader::set_words`, what is said to the user is in another language. What MuPDF and the
   system say about an error is passed on as it is. With `Reader::set_colors`, the parts around
   the pages have the colors of the program.
+- With `Reader::set_sidebar(false)`, there is no outline beside the pages. `Reader::outline_ui`
+  shows it where the program has room for it.
 - eframe and egui have to be of the version that texpeek has.
 - The program gives a name of its own to what it takes from `texpeek::state` and
   `texpeek::instance`. With the one of texpeek, they would share their settings, and one would

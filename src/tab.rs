@@ -629,7 +629,7 @@ impl Tab {
                 });
             self.error = Some(error);
         }
-        if sh.settings.outline && self.doc.is_some() {
+        if sh.has_sidebar && sh.settings.outline && self.doc.is_some() {
             let shown = egui::Panel::left(("texpeek", "outline"))
                 .resizable(true)
                 .default_size(sh.settings.outline_width)
@@ -639,7 +639,7 @@ impl Tab {
                         .fill(chrome.side)
                         .inner_margin(egui::Margin::symmetric(6, 0)),
                 )
-                .show(ui, |ui| self.outline_panel(ui, chrome, sh.words));
+                .show(ui, |ui| self.outline_ui(ui, chrome, sh.words, true));
             // Only a width the user dragged the panel to is remembered, not
             // one it has for another reason, as in a window too narrow.
             let width = shown.response.rect.width();
@@ -697,6 +697,13 @@ impl Tab {
     #[cfg(test)]
     pub fn break_tiles(&mut self) {
         self.broken.extend(&self.last_want);
+    }
+
+    #[cfg(test)]
+    pub fn outline_titles(&self) -> Vec<&str> {
+        let entries = self.doc.as_ref().map(|d| &d.outline[..]);
+        let titles = entries.into_iter().flatten().map(|e| &*e.title);
+        titles.collect()
     }
 
     /// The scroll offset.
@@ -1790,7 +1797,19 @@ impl Tab {
         }
     }
 
-    fn outline_panel(&mut self, ui: &mut egui::Ui, chrome: &Chrome, words: &Words) {
+    /// Whether the document has an outline, once it is open.
+    pub fn has_outline(&self) -> Option<bool> {
+        self.doc.as_ref().map(|d| !d.outline.is_empty())
+    }
+
+    /// The outline in all of `ui`, with a caption or without.
+    pub fn outline_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        chrome: &Chrome,
+        words: &Words,
+        has_caption: bool,
+    ) {
         // A panel is as wide as what is in it: without this, the few words
         // shown for a document without an outline would narrow it.
         ui.take_available_width();
@@ -1810,8 +1829,13 @@ impl Tab {
             outline::current(&doc.outline, a.page, a.y_pt)
         });
         let clicked = ui
-            .push_id(self.id, |ui| {
-                self.sidebar.show(ui, chrome, words, &doc.outline, current)
+            .push_id(("texpeek", self.id), |ui| {
+                let (list, entries) = (&mut self.sidebar, &doc.outline);
+                if has_caption {
+                    list.show(ui, chrome, words, entries, current)
+                } else {
+                    list.list(ui, chrome, words, entries, current)
+                }
             })
             .inner;
         if let Some((i, target)) = clicked {
@@ -1855,7 +1879,10 @@ impl Tab {
         if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
             ctx.memory_mut(|m| m.request_focus(page_box_id()));
         }
-        if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F9)) {
+        if sh.has_sidebar
+            && self.doc.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F9))
+        {
             sh.toggle_outline();
         }
         let reload = ctx.input_mut(|i| {
@@ -1957,7 +1984,8 @@ impl Tab {
         let across = |layout: egui::Layout| egui::UiBuilder::new().max_rect(bar).layout(layout);
 
         let left = &mut ui.new_child(across(egui::Layout::left_to_right(egui::Align::Center)));
-        if count.is_some()
+        if sh.has_sidebar
+            && count.is_some()
             && IconButton::new(chrome, Icon::Sidebar, sh.words.show_outline)
                 .on(sh.settings.outline)
                 .show(left)
@@ -1973,7 +2001,9 @@ impl Tab {
             sh.asked.push(Action::OpenDialog);
         }
         if count.is_some() && history {
-            chrome::divider(left, chrome);
+            if sh.has_sidebar || sh.opens {
+                chrome::divider(left, chrome);
+            }
             let can = !self.history.back.is_empty();
             if IconButton::new(chrome, Icon::Back, sh.words.back)
                 .enabled(can)

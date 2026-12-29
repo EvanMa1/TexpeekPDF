@@ -504,8 +504,7 @@ impl Sidebar {
         Some((r, *self.keys.get(rows[r])?))
     }
 
-    /// Shows the outline, with entry `current` (see [`current`]) highlighted.
-    /// Returns the entry clicked and its target.
+    /// Shows the outline under a caption: see [`Sidebar::list`].
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -518,6 +517,19 @@ impl Sidebar {
         let caption = chrome::caption(ui, words.outline, chrome.text2);
         let at = pos2(head.left() + 8.0, head.center().y - caption.size().y / 2.0);
         ui.painter().galley(at, caption, chrome.text2);
+        self.list(ui, chrome, words, entries, current)
+    }
+
+    /// Shows the outline, with entry `current` (see [`current`]) highlighted.
+    /// Returns the entry clicked and its target.
+    pub fn list(
+        &mut self,
+        ui: &mut egui::Ui,
+        chrome: &Chrome,
+        words: &Words,
+        entries: &[Entry],
+        current: Option<usize>,
+    ) -> Option<(usize, Target)> {
         if entries.is_empty() {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(8, 0))

@@ -133,6 +133,13 @@ impl Reader {
         self.colors = [light, dark];
     }
 
+    /// Whether the outline can be shown on the left of the pages, with a button
+    /// and F9. Without that, the program shows it where it likes, with
+    /// [`Reader::outline_ui`], and F9 is its own.
+    pub fn set_sidebar(&mut self, has_one: bool) {
+        self.sh.has_sidebar = has_one;
+    }
+
     /// How much memory the pictures of the pages may take, in bytes, of all
     /// PDFs together. Those not seen for longest go first, but never one that
     /// is on screen.
@@ -349,6 +356,22 @@ impl Reader {
         }
     }
 
+    /// Whether a PDF has an outline, once it is open.
+    pub fn has_outline(&self, id: DocId) -> Option<bool> {
+        self.tab(id)?.has_outline()
+    }
+
+    /// Shows the outline of a PDF in what is left of `ui`, with the part being
+    /// read marked: a click goes there. Beside the pages, before them or after
+    /// them in a frame, and with no caption. It is made for a background of
+    /// the color [`Chrome::side`]. See [`Reader::set_sidebar`].
+    pub fn outline_ui(&mut self, id: DocId, ui: &mut egui::Ui) {
+        if let Some(tab) = at(&self.docs, id) {
+            let chrome = &self.colors[usize::from(ui.visuals().dark_mode)];
+            self.docs[tab].outline_ui(ui, chrome, self.sh.words, false);
+        }
+    }
+
     /// Keeps the places where the files are being read. For the program's
     /// [`eframe::App::on_exit`].
     pub fn on_exit(&mut self) {
@@ -389,10 +412,27 @@ mod tests {
         text: String,
         types: bool,
         has_dialog: bool,
+        /// It has the outline in a column of its own on the right, drawn
+        /// before the pages or after them.
+        outline: Option<Turn>,
+        /// Whether egui wants another frame at once.
+        goes_on: bool,
         /// What it has on the pages, if anything.
         note: Option<Note>,
         shapes: Vec<egui::epaint::ClippedShape>,
     }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Turn {
+        Before,
+        After,
+    }
+
+    /// The column with the outline.
+    const COLUMN: Rect = Rect {
+        min: pos2(640.0, 0.0),
+        max: pos2(900.0, 600.0),
+    };
 
     /// A note at a place of a page. It can be dragged, clicked, and has a menu.
     #[derive(Default)]
@@ -462,6 +502,8 @@ mod tests {
                 text: String::new(),
                 types: false,
                 has_dialog: false,
+                outline: None,
+                goes_on: false,
                 note: None,
                 shapes: Vec::new(),
             }
@@ -495,13 +537,27 @@ mod tests {
                         text.request_focus();
                     }
                 });
+                let mut column = ui.new_child(egui::UiBuilder::new().max_rect(COLUMN));
+                let mut pages = match self.outline {
+                    Some(_) => {
+                        let left = ui.available_rect_before_wrap().with_max_x(COLUMN.left());
+                        ui.new_child(egui::UiBuilder::new().max_rect(left))
+                    }
+                    None => ui.new_child(egui::UiBuilder::new()),
+                };
+                if let (Some(Turn::Before), Some(id)) = (self.outline, self.shown) {
+                    self.reader.outline_ui(id, &mut column);
+                }
                 match (self.shown, &mut self.note) {
                     (Some(id), Some(note)) => {
                         note.painted.clear();
-                        self.reader.ui_with(id, ui, note);
+                        self.reader.ui_with(id, &mut pages, note);
                     }
-                    (Some(id), None) => self.reader.ui(id, ui),
+                    (Some(id), None) => self.reader.ui(id, &mut pages),
                     (None, _) => {}
+                }
+                if let (Some(Turn::After), Some(id)) = (self.outline, self.shown) {
+                    self.reader.outline_ui(id, &mut column);
                 }
                 if self.has_dialog {
                     egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
@@ -510,6 +566,8 @@ mod tests {
                 }
             });
             out.textures_delta.clear();
+            let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            self.goes_on = next.is_zero();
             self.shapes = out.shapes;
         }
 
@@ -584,6 +642,25 @@ mod tests {
                 add(&clipped.shape, &mut texts);
             }
             texts
+        }
+
+        /// Where something is written in the window.
+        fn text_rect(&self, text: &str) -> Option<Rect> {
+            self.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        }
+
+        /// Draws for as long as egui wants to at once.
+        fn rest(&mut self) {
+            for _ in 0..100 {
+                if !self.goes_on {
+                    return;
+                }
+                self.frame(Vec::new());
+            }
+            panic!("it does not come to rest");
         }
 
         fn note(&self) -> &Note {
@@ -686,6 +763,92 @@ mod tests {
             }
             p.until(|p| p.tab().has_selection());
             assert_eq!(p.tab().selected_text().as_deref(), Some(word));
+        }
+    }
+
+    /// What is written in the row of the outline that is marked.
+    fn marked_row(p: &Program) -> Option<String> {
+        let chrome = Chrome::of(p.ctx.style_of(p.ctx.theme()).visuals.dark_mode);
+        let row = p.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == chrome.on(chrome.side) => Some(r.rect),
+            _ => None,
+        })?;
+        assert!(COLUMN.contains_rect(row));
+        p.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if row.contains(t.visual_bounding_rect().center()) => {
+                Some(t.galley.text().to_owned()).filter(|t| t.contains(char::is_alphabetic))
+            }
+            _ => None,
+        })
+    }
+
+    /// In the column that the program has for it, the outline does what it
+    /// does in the sidebar, whichever is drawn first.
+    #[test]
+    fn the_outline_is_shown_elsewhere() {
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for turn in [Turn::Before, Turn::After] {
+            // It was shown beside the pages once.
+            let mut kept = (Store::in_memory(), Settings::default());
+            kept.1.outline = true;
+            let mut p = Program::new(kept);
+            p.reader.set_sidebar(false);
+            p.outline = Some(turn);
+            let id = p.reader.open(&fixture("outline.pdf"));
+            p.shown = Some(id);
+            assert_eq!(p.reader.has_outline(id), None);
+            p.until(|p| p.reader.pages(id) > 0 && !p.tab().waits());
+            assert_eq!(p.reader.has_outline(id), Some(true));
+
+            // Once, in the column, with no caption.
+            let title = |p: &Program, i: usize| p.tab().outline_titles()[i].to_owned();
+            let first = title(&p, 0);
+            let texts = p.texts();
+            assert_eq!(texts.iter().filter(|t| **t == first).count(), 1);
+            let caption = Words::ENGLISH.outline;
+            assert!(!texts.iter().any(|t| t.eq_ignore_ascii_case(caption)));
+            let row = p.text_rect(&first).unwrap();
+            assert!(COLUMN.contains_rect(row));
+
+            // No button and no key for a sidebar.
+            let left = COLUMN.left() - p.tab().view_size().x;
+            for x in (0..60).step_by(6) {
+                p.click(pos2(left + x as f32, 20.0));
+            }
+            p.frame(vec![press(Key::F9)]);
+            assert!(p.ctx.input(|i| i.key_pressed(Key::F9)));
+            assert!(p.reader.sh.settings.outline);
+            assert_eq!(COLUMN.left() - p.tab().view_size().x, left);
+
+            // The part being read is marked, without waiting for the mouse.
+            // The very last one is a web page.
+            let last = p.tab().outline_titles().len() - 2;
+            p.frame(vec![press(Key::End)]);
+            p.rest();
+            assert_eq!(marked_row(&p), Some(title(&p, last)), "{turn:?}");
+            let end = p.place();
+
+            // A click goes there, and Alt+Left back.
+            let row = p.text_rect(&first).unwrap();
+            p.click(row.center());
+            p.rest();
+            assert_eq!(marked_row(&p), Some(first), "{turn:?}");
+            assert!(p.place().y < end.y);
+            p.key(Modifiers::ALT, Key::ArrowLeft);
+            p.rest();
+            assert_eq!(p.place(), end);
+
+            let id = p.reader.open(&fixture("nolinks.pdf"));
+            p.shown = Some(id);
+            p.until(|p| p.reader.has_outline(id) == Some(false));
+            p.frame(Vec::new());
+            assert!(COLUMN.contains_rect(p.text_rect(Words::ENGLISH.no_outline).unwrap()));
         }
     }
 

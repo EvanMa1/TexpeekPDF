@@ -107,6 +107,9 @@ pub struct Shared {
     /// There is a button to open a file. Not in another program: it opens
     /// them itself.
     pub opens: bool,
+    /// The outline can be shown beside the pages. Another program may show it
+    /// in a place of its own.
+    pub has_sidebar: bool,
     pub asked: Vec<Action>,
     /// Escape and the arrows are for a menu that is open or for what has
     /// the keyboard, not for the pages.
@@ -274,6 +277,7 @@ impl Shared {
             loading: false,
             no_zoom: false,
             opens: true,
+            has_sidebar: true,
             asked: Vec::new(),
             keys_taken: false,
         };
