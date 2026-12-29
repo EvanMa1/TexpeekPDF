@@ -173,19 +173,18 @@ impl OnPage<'_> {
         on_screen(self.screen.min, self.zoom, r)
     }
 
-    /// Goes over a rectangle on the page with a felt pen: the text in it
-    /// stays as dark as it is. On a dark page, the color is laid over it.
-    pub fn mark(&self, r: Rect, color: [u8; 3]) {
-        let r = self.on_screen(r);
-        if !r.intersects(self.painter.clip_rect()) {
-            return;
-        }
+    /// Goes over rectangles on the page with a felt pen, as over the lines of
+    /// a text: the text in them stays as dark as it is. On a dark page, the
+    /// color is laid over it, only once where two of them overlap.
+    pub fn mark(&self, rects: &[Rect], color: [u8; 3]) {
+        let on_screen = rects.iter().map(|r| self.on_screen(*r));
+        let in_view = on_screen.filter(|r| r.intersects(self.painter.clip_rect()));
         match self.tiles.filter(|_| !self.look.dark) {
-            Some(tiles) => redraw(self.painter, tiles, r, rgb(self.look.tinted(color))),
-            None => {
-                let color = chrome::faded(rgb(color), 0.4);
-                self.painter.rect_filled(r, 0.0, color);
+            Some(tiles) => {
+                let color = rgb(self.look.tinted(color));
+                in_view.for_each(|r| redraw(self.painter, tiles, r, color));
             }
+            None => lay_over(self.painter, in_view, chrome::faded(rgb(color), 0.4)),
         }
     }
 }

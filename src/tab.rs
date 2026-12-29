@@ -3707,9 +3707,8 @@ fn paint_pages(
             && let Some(content) = texts.get(&i)
         {
             let fill = chrome::faded(marks.accent, if look.dark { 0.4 } else { 0.28 });
-            for r in selection.rects(i, content) {
-                painter.rect_filled(on_screen(&r), 0.0, fill);
-            }
+            let rects = selection.rects(i, content);
+            lay_over(painter, rects.iter().map(on_screen), fill);
         }
         if let Some((link_page, r)) = marks.link
             && link_page == i
@@ -3840,6 +3839,47 @@ fn wanted(
     want.extend(prefetch_tiles);
     want.truncate(MAX_WANTED);
     want
+}
+
+/// Lays a color that can be seen through over `rects`. The boxes of two lines
+/// can overlap a little: there it is laid only once, as it would be stronger.
+fn lay_over(painter: &egui::Painter, rects: impl Iterator<Item = Rect>, color: Color32) {
+    for r in once(rects) {
+        painter.rect_filled(r, 0.0, color);
+    }
+}
+
+/// The rectangles without what of each lies in one before it, which can leave
+/// several of it.
+fn once(rects: impl Iterator<Item = Rect>) -> Vec<Rect> {
+    let mut parts: Vec<Rect> = Vec::new();
+    for r in rects {
+        let mut left = vec![r];
+        for before in &parts {
+            if before.intersect(r).is_positive() {
+                left = left.into_iter().flat_map(|r| outside(r, *before)).collect();
+            }
+        }
+        parts.append(&mut left);
+    }
+    parts
+}
+
+/// What of `r` is not in `hole`: above it, below it, and at its sides.
+fn outside(r: Rect, hole: Rect) -> impl Iterator<Item = Rect> {
+    let both = r.intersect(hole);
+    let sides = Rect::from_x_y_ranges(r.x_range(), both.y_range());
+    let parts = if both.is_positive() {
+        [
+            r.with_max_y(both.top()),
+            r.with_min_y(both.bottom()),
+            sides.with_max_x(both.left()),
+            sides.with_min_x(both.right()),
+        ]
+    } else {
+        [r, Rect::NOTHING, Rect::NOTHING, Rect::NOTHING]
+    };
+    parts.into_iter().filter(|r| r.is_positive())
 }
 
 /// Draws the part of the tiles in `tiles` (texture and place on screen)
@@ -4015,6 +4055,39 @@ impl PageGeom {
 mod tests {
     use super::*;
     use crate::paper::Paper;
+
+    /// What lies in two rectangles is laid over once, and all of both is.
+    #[test]
+    fn a_color_is_laid_over_once() {
+        let rect = |x0: f32, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        let all: [&[Rect]; 5] = [
+            &[],
+            // Lines that overlap a little, the last one a short one.
+            &[
+                rect(3.0, 0.0, 9.0, 4.0),
+                rect(0.0, 3.0, 9.0, 7.0),
+                rect(0.0, 6.0, 4.0, 10.0),
+            ],
+            // Lines that touch.
+            &[rect(0.0, 0.0, 9.0, 4.0), rect(0.0, 4.0, 9.0, 8.0)],
+            // One in the other, both ways.
+            &[rect(0.0, 0.0, 9.0, 9.0), rect(2.0, 2.0, 4.0, 4.0)],
+            &[rect(2.0, 2.0, 4.0, 4.0), rect(0.0, 0.0, 9.0, 9.0)],
+        ];
+        for rects in all {
+            let parts = once(rects.iter().copied());
+            for i in 0..10 {
+                for k in 0..10 {
+                    let at = pos2(i as f32 + 0.5, k as f32 + 0.5);
+                    let there = |rects: &[Rect]| rects.iter().filter(|r| r.contains(at)).count();
+                    assert_eq!(there(&parts), there(rects).min(1), "{at:?} in {rects:?}");
+                }
+            }
+        }
+        // What is not in the way of anything stays as it is.
+        let apart = [rect(0.0, 0.0, 5.0, 2.0), rect(0.0, 2.5, 5.0, 4.0)];
+        assert_eq!(once(apart.into_iter()), apart);
+    }
 
     /// A position reached just after another was noted is not dropped: it
     /// is noted once the rest of the interval has passed, also when nothing

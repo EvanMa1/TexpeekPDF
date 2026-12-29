@@ -523,6 +523,8 @@ mod tests {
     struct Note {
         page: usize,
         rect: Option<Rect>,
+        /// It marks these on the first page as well.
+        lines: Vec<Rect>,
         /// The pages it was drawn on, or not, in the last frame.
         painted: Vec<usize>,
         /// It leaves clicks on links alone.
@@ -541,7 +543,10 @@ mod tests {
         fn paint(&mut self, page: &OnPage) {
             self.painted.push(page.page);
             if let Some(rect) = self.rect.filter(|_| page.page == self.page) {
-                page.mark(rect, PEN);
+                page.mark(&[rect], PEN);
+            }
+            if page.page == 0 {
+                page.mark(&self.lines, PEN);
             }
         }
 
@@ -1718,6 +1723,54 @@ mod tests {
         assert!((38..48).contains(&part.before), "{}", part.before);
         let on_screen = p.reader.on_screen(id, 0, part.lines[0]).unwrap();
         assert!(on_screen.contains(at));
+    }
+
+    /// Between the lines of what is selected, or marked on a dark page, there
+    /// are no stripes where their boxes overlap.
+    #[test]
+    fn lines_have_no_stripes_between_them() {
+        let mut p = Program::with("nolinks.pdf");
+        let id = p.shown.unwrap();
+        p.until(|p| p.tab().knows_page(0));
+        let fills = |p: &Program, color: egui::Color32| {
+            let fills = p.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+                _ => None,
+            });
+            fills.collect::<Vec<_>>()
+        };
+        let overlap = |rects: &[Rect]| {
+            let mut pairs = rects.iter().enumerate();
+            pairs.any(|(i, a)| rects[..i].iter().any(|b| a.intersect(*b).is_positive()))
+        };
+        for paper in [crate::paper::Paper::White, crate::paper::Paper::Night] {
+            p.reader.sh.settings.paper = paper;
+            p.frame(Vec::new());
+            p.until(|p| !p.tab().waits());
+            let (from, to) = (vec2(20.0, 20.0), p.tab().view_size() - vec2(40.0, 40.0));
+            p.drag(p.on_pages(from), p.on_pages(to));
+            p.frame(Vec::new());
+            let of_text = p.reader.selected(id).unwrap().parts[0].lines.clone();
+            assert!(overlap(&of_text), "or there is nothing to see here");
+            let is_dark = paper == crate::paper::Paper::Night;
+            let accent = Chrome::of(p.ctx.global_style().visuals.dark_mode).accent;
+            let color = crate::chrome::faded(accent, if is_dark { 0.4 } else { 0.28 });
+            let selected = fills(&p, color);
+            assert!(selected.len() >= of_text.len() && !overlap(&selected));
+
+            // The same boxes, of the program.
+            p.note = Some(Note {
+                lines: of_text,
+                ..Default::default()
+            });
+            p.frame(Vec::new());
+            let [r, g, b] = PEN;
+            let pen = egui::Color32::from_rgb(r, g, b);
+            let marked = fills(&p, crate::chrome::faded(pen, 0.4));
+            assert_eq!(marked.is_empty(), !is_dark);
+            assert!(!overlap(&marked));
+            p.note = None;
+        }
     }
 
     /// The program gets pictures of parts of pages, also of those that are not
