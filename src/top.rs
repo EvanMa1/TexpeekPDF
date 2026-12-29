@@ -509,6 +509,13 @@ fn inverse_search(
     done
 }
 
+/// Only on Windows can it go into another window: see `Core::over`.
+const TAKE_OUT: &str = if cfg!(windows) {
+    "give it a window of its own, or another one"
+} else {
+    "give it a window of its own"
+};
+
 /// What the mouse and the keys do.
 const SHORTCUTS: [(&str, &str); 20] = [
     ("Double click", "open the source there, or select a word"),
@@ -517,7 +524,7 @@ const SHORTCUTS: [(&str, &str); 20] = [
     ("Ctrl+O", "open PDFs"),
     ("Ctrl+Tab, Ctrl+Shift+Tab", "next, previous tab"),
     ("Ctrl+W, Ctrl+Shift+T", "close a tab, open it again"),
-    ("Drag a tab out", "give it a window of its own"),
+    ("Drag a tab out", TAKE_OUT),
     ("Ctrl+wheel, Ctrl+=, Ctrl+-", "zoom"),
     ("Ctrl+0, Ctrl+1", "fit the width, 100 %"),
     ("Ctrl+G", "go to a page"),

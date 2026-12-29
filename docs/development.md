@@ -13,7 +13,7 @@
 | `src/tab/preview.rs` | the card of a link or a number: when it comes and goes, how large it is, and where |
 | `src/tab/pins.rs` | cards that were pinned: where they are, and how they go on to a new version of the PDF |
 | `src/refer.rs` | what a link refers to: finds the equation, the figure or table with its caption, or the entry, from the text and drawings of the page (no I/O) |
-| `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references or of an equation, and where these are (no I/O) |
+| `src/mention.rs` | numbers in the text that are not links: which are those of an entry of the references, an equation, a figure, a table, a theorem and so on, and where these are (no I/O) |
 | `src/strip.rs` | the strip of tabs, and the titles of files of the same name |
 | `src/chrome.rs` | the look: light and dark colors, icons, small widgets |
 | `src/paper.rs` | page colors: the presets, the user's own, dark or light ink |
@@ -70,6 +70,14 @@ itself. This has some consequences, all of them in `src/app.rs`:
   window is drawn next. `Core::before` gives each its own.
 - The window a tab was dragged out of may never hear that the button was let go of, since the new
   one is in the way. It is told so (`Window::let_go`).
+- A window that is dragged by its only tab, be it a new one or not, is moved by Windows until the
+  button is let go of. `src/frame.rs` looks on (`follow_tab`): while the pointer is in the row of
+  another window, the one that is moved is kept out of sight and stays where it is, and the other
+  one shows its tab among its own (`Core::guest`). Nothing else changes until the button is let go
+  of there. Then the tab goes into that window with the next frame of any window (`Core::settle`),
+  and its old window is closed. Dragged by the title bar, a window does not do this.
+- Elsewhere than on Windows a window does not know what is under it, so a tab cannot go into
+  another one there.
 
 ## Tabs that come back
 
@@ -127,11 +135,11 @@ cd tests/fixtures
 pdflatex -synctex=1 -interaction=nonstopmode sample.tex
 pdflatex -interaction=nonstopmode slides.tex
 for i in 1 2; do pdflatex -interaction=nonstopmode outline.tex; done
-for f in links nolinks refs report beamer; do
+for f in links nolinks named refs report beamer; do
   for i in 1 2 3; do pdflatex -interaction=nonstopmode $f.tex; done
 done
-for f in chinese mixed; do
-  for i in 1 2; do xelatex -interaction=nonstopmode $f.tex; done
+for f in chinese mixed named-chinese; do
+  for i in 1 2 3; do xelatex -interaction=nonstopmode $f.tex; done
 done
 cd sync
 for f in main crop turned rotated forms beside words; do
